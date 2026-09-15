@@ -1,8 +1,11 @@
+import bpy
 from bpy.types import (
     Material
 )
 from ..shared.shader_expr.builtins import (
     bsdf_diffuse,
+    bsdf_transparent,
+    mix_shader,
     vec,
 )
 from ..shared.shader_expr import (
@@ -213,10 +216,14 @@ collisionmats = [
 ]
 
 
-def collision_material_shader_expr(r: float, g: float, b: float) -> expr.ShaderExpr:
-    return bsdf_diffuse(
+def collision_material_shader_expr(r: float, g: float, b: float, a: float = 1.0) -> expr.ShaderExpr:
+    diffuse = bsdf_diffuse(
         color=vec(r, g, b),
     )
+    if a >= 1.0:
+        return diffuse
+
+    return mix_shader(bsdf_transparent(), diffuse, a)
 
 
 def create_collision_material_from_index(index: int) -> Material:
@@ -232,10 +239,18 @@ def create_collision_material_from_index(index: int) -> Material:
     g /= 255
     b /= 255
 
-    mat = compile_to_material(matinfo.name, collision_material_shader_expr(r, g, b))
+    from ..sollumz_preferences import get_addon_preferences
+    a = get_addon_preferences().collision_material_alpha
+
+    mat = compile_to_material(matinfo.name, collision_material_shader_expr(r, g, b, a))
     mat.sollum_type = MaterialType.COLLISION
     mat.collision_properties.collision_index = index
-    mat.diffuse_color = r, g, b, 1.0
+    mat.diffuse_color = r, g, b, a
+    if a < 1.0:
+        if bpy.app.version < (4, 2, 0):
+            mat.blend_method = "BLEND"
+        else:
+            mat.surface_render_method = "BLENDED"
     return mat
 
 

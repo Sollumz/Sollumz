@@ -166,3 +166,32 @@ def test_ops_update_tint_shader_correctly_syncs_attribute_names(plane_object):
     assert tint_attr_name == tint_attr_node.attribute_name
 
     bpy.data.images.remove(new_img)
+
+
+@pytest.mark.parametrize("alpha", (0.0, 0.25, 1.0))
+def test_create_collision_material_uses_alpha_preference(alpha):
+    from ..sollumz_preferences import get_addon_preferences
+    prefs = get_addon_preferences()
+    prev_alpha = prefs.collision_material_alpha
+    try:
+        prefs.collision_material_alpha = alpha
+        mat = create_collision_material_from_index(1)
+    finally:
+        prefs.collision_material_alpha = prev_alpha
+
+    assert mat.diffuse_color[3] == pytest.approx(alpha)
+
+    nodes = mat.node_tree.nodes
+    has_transparent = any(isinstance(n, bpy.types.ShaderNodeBsdfTransparent) for n in nodes)
+    mix = next((n for n in nodes if isinstance(n, bpy.types.ShaderNodeMixShader)), None)
+    if alpha < 1.0:
+        assert has_transparent
+        assert mix is not None
+        assert mix.inputs["Fac"].default_value == pytest.approx(alpha)
+        if bpy.app.version < (4, 2, 0):
+            assert mat.blend_method == "BLEND"
+        else:
+            assert mat.surface_render_method == "BLENDED"
+    else:
+        assert not has_transparent
+        assert mix is None

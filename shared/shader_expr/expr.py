@@ -1105,6 +1105,29 @@ class BsdfDiffuseExpr(ShaderExpr):
         return var_id
 
 
+class BsdfTransparentExpr(ShaderExpr):
+    """A Transparent BSDF shader expression."""
+
+    color: Optional[VectorExpr]
+
+    def __init__(self, color: Optional[VectorExpr] = None):
+        self.color = color
+
+    def __str__(self):
+        if self.color is None:
+            return "bsdf_transparent()"
+        return f"bsdf_transparent(color={self.color})"
+
+    def dump(self, ctx: ExprDumpContext) -> str:
+        def g():
+            if self.color is None:
+                return "bsdf_transparent()"
+            color_id = self.color.dump(ctx)
+            return f"bsdf_transparent(color={color_id})"
+        var_id = ctx.get_var_id(self, g)
+        return var_id
+
+
 class EmissionExpr(ShaderExpr):
     """A emission shader expression."""
 

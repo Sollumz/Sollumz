@@ -27,6 +27,7 @@ from .expr import (
     ShaderExpr,
     BsdfPrincipledExpr,
     BsdfDiffuseExpr,
+    BsdfTransparentExpr,
     EmissionExpr,
     ShaderMixExpr,
     ValueExpr,
@@ -181,6 +182,11 @@ def bsdf_principled(*args, **kwargs) -> ShaderExpr:
 def bsdf_diffuse(*args, **kwargs) -> ShaderExpr:
     """Create a Diffuse BSDF shader. See ``BsdfDiffuseExpr`` for parameters."""
     return BsdfDiffuseExpr(*args, **kwargs)
+
+
+def bsdf_transparent(*args, **kwargs) -> ShaderExpr:
+    """Create a Transparent BSDF shader. See ``BsdfTransparentExpr`` for parameters."""
+    return BsdfTransparentExpr(*args, **kwargs)
 
 
 def emission(*args, **kwargs) -> ShaderExpr:

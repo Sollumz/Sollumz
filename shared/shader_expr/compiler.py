@@ -323,6 +323,11 @@ class Compiler:
 
         return CompiledExpr(bsdf, 0)
 
+    def visit_BsdfTransparentExpr(self, e: expr.BsdfTransparentExpr) -> CompiledExpr:
+        bsdf = self.node_tree.nodes.new("ShaderNodeBsdfTransparent")
+        self.connect_vector_input(e.color, bsdf, "Color")
+        return CompiledExpr(bsdf, 0)
+
     def visit_EmissionExpr(self, e: expr.EmissionExpr) -> CompiledExpr:
         em = self.node_tree.nodes.new("ShaderNodeEmission")
         self.connect_vector_input(e.color, em, "Color")

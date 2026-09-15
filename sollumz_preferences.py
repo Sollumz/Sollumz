@@ -981,6 +981,19 @@ class SollumzAddonPreferences(AddonPreferences):
         update=_save_preferences_on_update
     )
 
+    collision_material_alpha: FloatProperty(
+        name="Collision Material Alpha",
+        description=(
+            "Opacity of newly created collision materials, both in the viewport solid shading mode and in the "
+            "material shader. Does not affect existing materials"
+        ),
+        default=0.5,
+        min=0.0,
+        max=1.0,
+        subtype="FACTOR",
+        update=_save_preferences_on_update
+    )
+
     default_flags_portal: IntProperty(
         name="Default Portal Flags",
         description="The default flags for MLO portals",
@@ -1255,6 +1268,7 @@ class SollumzAddonPreferences(AddonPreferences):
         layout.prop(self, "use_text_name_as_mat_name")
         layout.prop(self, "shader_preset_apply_textures")
         layout.prop(self, "default_sync_selection_enabled")
+        layout.prop(self, "collision_material_alpha")
 
         col = layout.column(align=True)
         col.prop(self, "default_flags_portal", text="Default Flags for Portals")
