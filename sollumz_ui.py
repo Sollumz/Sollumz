@@ -1078,6 +1078,14 @@ class SOLLUMZ_OT_prefs_show_all_panels(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def draw_add_menu(self, context):
+    layout = self.layout
+    layout.separator()
+    layout.menu("SOLLUMZ_MT_primitive_add_drawable", icon_value=icon_manager.get_icon("sollumz_icon"))
+    layout.menu("SOLLUMZ_MT_primitive_add_fragment", icon_value=icon_manager.get_icon("sollumz_icon"))
+    layout.menu("SOLLUMZ_MT_add_light", icon_value=icon_manager.get_icon("sollumz_icon"))
+
+
 def statusbar_draw_sollumz_version(header, context):
     from .meta import sollumz_version
     layout = header.layout.row(align=True)
@@ -1096,10 +1104,12 @@ def register():
     statusbar_unregister_draw()
     if get_addon_preferences().show_version_in_statusbar:
         statusbar_register_draw()
+    bpy.types.VIEW3D_MT_add.append(draw_add_menu)
 
 
 def unregister():
     statusbar_unregister_draw()
+    bpy.types.VIEW3D_MT_add.remove(draw_add_menu)
 
 
 def pre_register_classes(classes):

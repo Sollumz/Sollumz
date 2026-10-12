@@ -160,6 +160,7 @@ def get_register_base_types():
         "Node", "NodeSocket", "NodeTreeInterfaceSocket", "NodeTree",
         "UIList", "RenderEngine",
         "Gizmo", "GizmoGroup",
+        "Macro",
     ]
     if bpy.app.version >= (4, 1, 0):
         type_names.append("FileHandler")

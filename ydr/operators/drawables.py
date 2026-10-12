@@ -39,17 +39,31 @@ class SOLLUMZ_OT_create_drawable_dict(bpy.types.Operator):
     """Create a Drawable Dictionary empty"""
     bl_idname = "sollumz.createdrawabledict"
     bl_label = "Create Drawable Dictionary"
+    bl_options = {"UNDO"}
+
+    parent_to_selected: bpy.props.BoolProperty(
+        name="Parent to Selected",
+        description="Parent the new Drawable Dictionary to the first selected object",
+        default=True,
+        options={"SKIP_SAVE"},
+    )
 
     def execute(self, context):
         selected = context.selected_objects
 
-        if selected:
+        if self.parent_to_selected and selected:
             parent = selected[0]
         else:
             parent = None
 
         ydd_obj = create_empty_object(SollumType.DRAWABLE_DICTIONARY)
         ydd_obj.parent = parent
+
+        if not self.parent_to_selected:
+            for obj in selected:
+                obj.select_set(False)
+            ydd_obj.select_set(True)
+            context.view_layer.objects.active = ydd_obj
 
         return {"FINISHED"}
 

@@ -567,6 +567,23 @@ class SOLLUMZ_PT_CREATE_LIGHT_PANEL(bpy.types.Panel):
         row.prop(context.scene, "create_light_type", text="")
 
 
+class SOLLUMZ_MT_add_light(bpy.types.Menu):
+    bl_idname = "SOLLUMZ_MT_add_light"
+    bl_label = "Light"
+
+    def draw(self, context):
+        layout = self.layout
+        for light_type, light_icon in (
+            (LightType.POINT, "LIGHT_POINT"),
+            (LightType.SPOT, "LIGHT_SPOT"),
+            (LightType.CAPSULE, "MESH_CAPSULE"),
+        ):
+            op = layout.operator(
+                light_ops.SOLLUMZ_OT_create_light.bl_idname, text=SOLLUMZ_UI_NAMES[light_type], icon=light_icon
+            )
+            op.light_type = light_type.value
+
+
 class SOLLUMZ_PT_BONE_TOOLS_PANEL(bpy.types.Panel):
     bl_label = "Bone Tools"
     bl_idname = "SOLLUMZ_PT_BONE_TOOLS_PANEL"

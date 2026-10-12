@@ -13,10 +13,20 @@ class SOLLUMZ_OT_create_light(SOLLUMZ_OT_base, bpy.types.Operator):
     bl_label = "Create Light"
     bl_action = bl_label
 
+    light_type: bpy.props.EnumProperty(
+        name="Light Type",
+        description="Type of light to create. If not set, uses the light type selected in the Sollumz Tools panel",
+        items=[
+            (t.value, SOLLUMZ_UI_NAMES[t], SOLLUMZ_UI_NAMES[t])
+            for t in (LightType.POINT, LightType.SPOT, LightType.CAPSULE)
+        ],
+        options={"SKIP_SAVE"},
+    )
+
     def run(self, context):
         scene = context.scene
         cursor_loc = scene.cursor.location
-        light_type = scene.create_light_type
+        light_type = self.light_type if self.properties.is_property_set("light_type") else scene.create_light_type
         active_obj = context.active_object
         blender_light_type = "POINT"
         if light_type == LightType.SPOT:
