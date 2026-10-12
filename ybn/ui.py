@@ -43,7 +43,15 @@ class SOLLUMZ_PT_COL_MAT_PROPERTIES_PANEL(bpy.types.Panel):
 
         mat = context.active_object.active_material
 
-        grid = self.layout.grid_flow(columns=2, even_columns=True, even_rows=True)
+        split = layout.split(factor=0.2)
+        row = split.row()
+        row.alignment = "RIGHT"
+        row.label(text="Material")
+        subrow = split.row(align=True)
+        subrow.prop(mat.collision_properties, "ui_name", text="")
+        subrow.popover(SOLLUMZ_PT_change_collision_material.bl_idname, icon="DOWNARROW_HLT", text="")
+
+        grid = layout.grid_flow(columns=2, even_columns=True, even_rows=True)
         col = grid.column(align=True)
         col.prop(mat.collision_properties, "procedural_id")
         split = col.split(factor=0.4, align=True)
@@ -61,6 +69,24 @@ class SOLLUMZ_PT_COL_MAT_PROPERTIES_PANEL(bpy.types.Panel):
             split.row(align=True).prop(mat.collision_properties, "room_id_enum", text="")
         grid.prop(mat.collision_properties, "ped_density")
         grid.prop(mat.collision_properties, "material_color_index")
+
+
+class SOLLUMZ_PT_change_collision_material(bpy.types.Panel):
+    bl_idname = "SOLLUMZ_PT_change_collision_material"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "HEADER"
+    bl_label = "Change Collision Material"
+    bl_ui_units_x = 18
+
+    def draw(self, context):
+        wm = context.window_manager
+        layout = self.layout
+        layout.template_list(
+            SOLLUMZ_UL_COLLISION_MATERIALS_LIST.bl_idname, "",
+            wm, "sz_collision_materials", wm, "sz_collision_material_index"
+        )
+        op = layout.operator(ybn_ops.SOLLUMZ_OT_change_collision_material.bl_idname)
+        op.material_index = wm.sz_collision_material_index
 
 
 class SOLLUMZ_PT_BOUND_PROPERTIES_PANEL(bpy.types.Panel):

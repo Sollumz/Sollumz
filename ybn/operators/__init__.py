@@ -1,7 +1,7 @@
 from math import ceil
 from ...tools.obb import get_obb, get_obb_extents
 from ...ybn.properties import BoundFlags
-from ...ybn.collision_materials import create_collision_material_from_index
+from ...ybn.collision_materials import collisionmats, create_collision_material_from_index
 from ...tools.boundhelper import create_bound_shape, convert_objs_to_composites, convert_objs_to_single_composite, center_composite_to_children, apply_flag_preset
 from ...tools.meshhelper import create_box_from_extents
 from ...sollumz_properties import SollumType, SOLLUMZ_UI_NAMES, BOUND_TYPES, MaterialType, BOUND_POLYGON_TYPES
@@ -187,6 +187,32 @@ class CreateCollisionMatHelper:
         for obj in selected:
             self.create_material(mat_index, obj)
 
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_change_collision_material(bpy.types.Operator):
+    """Change the type of the active collision material, keeping its other properties and flags"""
+    bl_idname = "sollumz.change_collision_material"
+    bl_label = "Change Collision Material"
+    bl_options = {"UNDO"}
+
+    material_index: bpy.props.IntProperty(name="Material Index", min=0, max=len(collisionmats) - 1)
+
+    @classmethod
+    def poll(cls, context):
+        aobj = context.active_object
+        return (
+            aobj is not None and
+            aobj.active_material is not None and
+            aobj.active_material.sollum_type == MaterialType.COLLISION
+        )
+
+    def execute(self, context):
+        mat = context.active_object.active_material
+        old_index = mat.collision_properties.collision_index
+        old_name = collisionmats[old_index].ui_name if 0 <= old_index < len(collisionmats) else str(old_index)
+        create_collision_material_from_index(self.material_index, in_place_material=mat)
+        self.report({"INFO"}, f"Changed {old_name} collision material to {collisionmats[self.material_index].ui_name}")
         return {"FINISHED"}
 
 

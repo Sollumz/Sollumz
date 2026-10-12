@@ -14,6 +14,7 @@ from ..shared.shader_expr import (
 )
 from szio.gta5 import CollisionMaterial
 from ..sollumz_properties import MaterialType
+import re
 from typing import NamedTuple
 from .. import logger
 
@@ -226,13 +227,19 @@ def collision_material_shader_expr(r: float, g: float, b: float, a: float = 1.0)
     return mix_shader(bsdf_transparent(), diffuse, a)
 
 
-def create_collision_material_from_index(index: int) -> Material:
+def create_collision_material_from_index(index: int, in_place_material: Material | None = None) -> Material:
+    """Create a collision material of the type at `index` in `collisionmats`.
+
+    With `in_place_material`, that material is changed to the new type instead. Its other collision properties and
+    flags are kept, and it is renamed only if it still has the default name of its current type.
+    """
     matinfo = collisionmats[0]
 
     try:
         matinfo = collisionmats[index]
     except IndexError:
         logger.warning(f"Invalid material index '{index}'! Setting to default...")
+        index = 0
 
     r, g, b = matinfo.color
     r /= 255
@@ -242,15 +249,23 @@ def create_collision_material_from_index(index: int) -> Material:
     from ..sollumz_preferences import get_addon_preferences
     a = get_addon_preferences().collision_material_alpha
 
-    mat = compile_to_material(matinfo.name, collision_material_shader_expr(r, g, b, a))
+    if in_place_material is not None and in_place_material.sollum_type == MaterialType.COLLISION:
+        old_index = in_place_material.collision_properties.collision_index
+        if 0 <= old_index < len(collisionmats):
+            old_name = re.escape(collisionmats[old_index].name)
+            if re.fullmatch(rf"{old_name}(\.\d{{3}})?", in_place_material.name):
+                in_place_material.name = matinfo.name
+
+    mat = compile_to_material(
+        matinfo.name, collision_material_shader_expr(r, g, b, a), in_place_material=in_place_material
+    )
     mat.sollum_type = MaterialType.COLLISION
     mat.collision_properties.collision_index = index
     mat.diffuse_color = r, g, b, a
-    if a < 1.0:
-        if bpy.app.version < (4, 2, 0):
-            mat.blend_method = "BLEND"
-        else:
-            mat.surface_render_method = "BLENDED"
+    if bpy.app.version < (4, 2, 0):
+        mat.blend_method = "BLEND" if a < 1.0 else "OPAQUE"
+    else:
+        mat.surface_render_method = "BLENDED" if a < 1.0 else "DITHERED"
     return mat
 
 

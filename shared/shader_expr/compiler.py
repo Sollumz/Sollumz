@@ -479,12 +479,20 @@ def compile_exprs(dest_node_tree: ShaderNodeTree, *exprs: expr.Expr) -> tuple[Co
     return tuple(compiler.visit(e) for e in exprs)
 
 
-def compile_to_material(name: str, shader_expr: expr.ShaderExpr, shader_def: Optional[ShaderDef] = None) -> Material:
-    """Create a new Blender material from the given shader expression."""
+def compile_to_material(
+    name: str,
+    shader_expr: expr.ShaderExpr,
+    shader_def: Optional[ShaderDef] = None,
+    in_place_material: Optional[Material] = None,
+) -> Material:
+    """Create a new Blender material from the given shader expression.
+    
+    With `in_place_material`, its node tree is replaced instead, and `name` is not used.
+    """
 
     assert isinstance(shader_expr, expr.ShaderExpr)
 
-    mat = bpy.data.materials.new(name)
+    mat = in_place_material or bpy.data.materials.new(name)
     if bpy.app.version < (5, 0, 0):
         mat.use_nodes = True
     mat.node_tree.nodes.clear()

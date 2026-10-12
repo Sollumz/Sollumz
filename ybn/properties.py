@@ -249,6 +249,12 @@ class CollisionProperties(CollisionMatFlags, bpy.types.PropertyGroup):
 
     room_id_enum: bpy.props.EnumProperty(name="Room ID", items=_get_room_items, get=_get_room, set=_set_room, default=0)
 
+    def get_ui_name(self) -> str:
+        index = self.collision_index
+        return collisionmats[index].ui_name if 0 <= index < len(collisionmats) else f"Unknown ({index})"
+
+    ui_name: bpy.props.StringProperty(name="Material", get=get_ui_name)
+
 
 class BoundFlags(bpy.types.PropertyGroup):
     unknown: bpy.props.BoolProperty(name="UNKNOWN", default=False)
