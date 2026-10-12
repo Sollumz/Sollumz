@@ -1,12 +1,12 @@
 from math import ceil
-from ..tools.obb import get_obb, get_obb_extents
-from ..ybn.properties import BoundFlags
-from ..ybn.collision_materials import create_collision_material_from_index
-from ..tools.boundhelper import create_bound_shape, convert_objs_to_composites, convert_objs_to_single_composite, center_composite_to_children, apply_flag_preset
-from ..tools.meshhelper import create_box_from_extents
-from ..sollumz_properties import SollumType, SOLLUMZ_UI_NAMES, BOUND_TYPES, MaterialType, BOUND_POLYGON_TYPES
-from ..sollumz_helper import SOLLUMZ_OT_base
-from ..tools.blenderhelper import get_selected_vertices, get_children_recursive, create_blender_object, create_empty_object, tag_redraw
+from ...tools.obb import get_obb, get_obb_extents
+from ...ybn.properties import BoundFlags
+from ...ybn.collision_materials import create_collision_material_from_index
+from ...tools.boundhelper import create_bound_shape, convert_objs_to_composites, convert_objs_to_single_composite, center_composite_to_children, apply_flag_preset
+from ...tools.meshhelper import create_box_from_extents
+from ...sollumz_properties import SollumType, SOLLUMZ_UI_NAMES, BOUND_TYPES, MaterialType, BOUND_POLYGON_TYPES
+from ...sollumz_helper import SOLLUMZ_OT_base
+from ...tools.blenderhelper import get_selected_vertices, get_children_recursive, create_blender_object, create_empty_object, tag_redraw
 import bpy
 from mathutils import Vector
 
@@ -265,3 +265,5 @@ class SOLLUMZ_OT_clear_col_flags(SOLLUMZ_OT_base, bpy.types.Operator):
 
 
         return True
+
+
