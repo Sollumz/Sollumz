@@ -39,6 +39,7 @@ from .iecontext import (
 )
 from .shared.texture_compressor.session import TextureConversionSession
 
+from .icons import icon
 from . import logger
 
 
@@ -851,11 +852,17 @@ _MENU_LABEL = "RAGE Asset (.ydr, .ydd, .yft, .ybn, .ytyp, .ymap, .ycd, .y*.xml)"
 
 
 def sollumz_menu_func_import(self, context):
-    self.layout.operator(SOLLUMZ_OT_import_assets.bl_idname, text=_MENU_LABEL)
+    from .sollumz_ui import MENU_FILE_IMPORT, is_menu_hidden
+    if is_menu_hidden(MENU_FILE_IMPORT, context):
+        return
+    self.layout.operator(SOLLUMZ_OT_import_assets.bl_idname, text=_MENU_LABEL, icon_value=icon("sollumz_icon"))
 
 
 def sollumz_menu_func_export(self, context):
-    self.layout.operator(SOLLUMZ_OT_export_assets.bl_idname, text=_MENU_LABEL)
+    from .sollumz_ui import MENU_FILE_EXPORT, is_menu_hidden
+    if is_menu_hidden(MENU_FILE_EXPORT, context):
+        return
+    self.layout.operator(SOLLUMZ_OT_export_assets.bl_idname, text=_MENU_LABEL, icon_value=icon("sollumz_icon"))
 
 
 class SOLLUMZ_OT_copy_location(Operator):

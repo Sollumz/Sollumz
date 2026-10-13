@@ -114,6 +114,29 @@ def test_panel_tree():
     assert panels._tree == ()
 
 
+def test_panel_tree_sections():
+    p = _make_panels()
+
+    panels = ui.PanelVisibility()
+    panels.add_section("VIEW_3D", "UI", "Test", "SOLLUMZ_TEST_section", "Section")
+    panels.add_section("VIEW_3D", "HEADER", "Popover", "SOLLUMZ_TEST_popover_section", "Popover Section")
+    panels.hook_panels([p.root, p.child])
+
+    # sections join the group of the panels with the same space, region and category, or get their own
+    assert [group.label for group in panels._tree] == ["3D Viewport › Popover", "3D Viewport › Test"]
+    popover_group, view_group = panels._tree
+    assert [node.idname for node in view_group.roots] == ["SOLLUMZ_TEST_PT_root", "SOLLUMZ_TEST_section"]
+    assert [(node.idname, node.label) for node in popover_group.roots] == [
+        ("SOLLUMZ_TEST_popover_section", "Popover Section")
+    ]
+
+    _hide(panels, "SOLLUMZ_TEST_section")
+    assert panels.is_hidden("SOLLUMZ_TEST_section")
+    assert p.root.poll(None) is True  # hiding a section doesn't affect the panels
+
+    panels.unhook_panels()
+
+
 def test_panel_poll_hooking():
     p = _make_panels()
     classes = [p.root, p.child]

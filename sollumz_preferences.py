@@ -1094,6 +1094,11 @@ class SollumzAddonPreferences(AddonPreferences):
         type=SzFavoriteEntry,
     )
 
+    hidden_menus: CollectionProperty(
+        name="Hidden Menus",
+        type=SzFavoriteEntry,
+    )
+
     def _on_custom_procids_path_update(self, context):
         _save_preferences_on_update(self, context)
         from .ybn.properties import ProceduralIdEnumItems
@@ -1209,6 +1214,17 @@ class SollumzAddonPreferences(AddonPreferences):
     def clear_hidden_tools(self):
         if len(self.hidden_tools) > 0:
             self.hidden_tools.clear()
+            _save_preferences()
+
+    def is_menu_hidden(self, menu_id: str) -> bool:
+        return self._is_favorite(self.hidden_menus, menu_id)
+
+    def set_menu_hidden(self, menu_id: str, hidden: bool):
+        self._toggle_favorite(self.hidden_menus, menu_id, hidden)
+
+    def clear_hidden_menus(self):
+        if len(self.hidden_menus) > 0:
+            self.hidden_menus.clear()
             _save_preferences()
 
     def draw(self, context):
@@ -1516,6 +1532,12 @@ class SollumzAddonPreferences(AddonPreferences):
 
         from .sollumz_tool import tool_visibility
         tool_visibility().draw_prefs_section(layout)
+
+        layout.separator(factor=0.5)
+        _line_separator(layout, factor=2.0)
+
+        from .sollumz_ui import draw_menus_prefs_section
+        draw_menus_prefs_section(layout)
 
     def draw_theme(self, context, layout: UILayout):
         def _section_header(layout: UILayout, text: str, icon: str, first: bool = False):

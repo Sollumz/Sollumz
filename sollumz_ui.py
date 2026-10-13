@@ -1,7 +1,8 @@
 import bpy
+from bpy.types import Context, UILayout
 from bl_ui.space_statusbar import STATUSBAR_HT_header
 from dataclasses import dataclass
-from typing import Iterator, Optional
+from typing import Iterator, NamedTuple, Optional
 
 from .ydr.operators.materials import SOLLUMZ_OT_convert_active_material_to_selected, SOLLUMZ_OT_auto_convert_current_material
 from .sollumz_preferences import get_addon_preferences, get_export_settings, get_import_settings, SollumzImportSettings, SollumzExportSettings
@@ -827,7 +828,7 @@ class PanelVisibility:
 
     @dataclass(frozen=True, slots=True)
     class Node:
-        panel: type
+        panel: type | None  # None for sections added with `add_section`
         idname: str
         label: str
         children: tuple["Node", ...]
@@ -852,6 +853,14 @@ class PanelVisibility:
         self._tree: tuple[PanelVisibility.Group, ...] = ()
         self._original_polls: dict[type, object | None] = {}
         self._hidden_ids: set[str] = set()
+        self._sections: list[tuple[tuple[str, str, str], PanelVisibility.Node]] = []
+
+    def add_section(self, space_type: str, region_type: str, category: str, section_id: str, label: str):
+        """List a UI section that is not a panel class, such as a draw function appended to a Blender panel, so the
+        user can show/hide it too. The section's draw function must check `is_hidden(section_id)` itself. Must be
+        called before `hook_panels`.
+        """
+        self._sections.append(((space_type, region_type, category), PanelVisibility.Node(None, section_id, label, ())))
 
     def is_hidden(self, panel_id: str) -> bool:
         return panel_id in self._hidden_ids
@@ -882,6 +891,8 @@ class PanelVisibility:
         self._tree = self._build_panel_tree(classes)
         for node in self._iter_nodes():
             cls = node.panel
+            if cls is None:
+                continue  # a section, it checks its own visibility
             if cls in self._original_polls:
                 continue  # already wrapped, don't stack wrappers
 
@@ -1021,6 +1032,9 @@ class PanelVisibility:
             category = getattr(group_cls, "bl_category", None) or getattr(group_cls, "bl_context", None) or ""
             groups.setdefault((space_type, region_type, category), []).append(node)
 
+        for key, node in self._sections:
+            groups.setdefault(key, []).append(node)
+
         return tuple(sorted(
             (
                 PanelVisibility.Group(space_type, region_type, category, tuple(nodes))
@@ -1078,15 +1092,131 @@ class SOLLUMZ_OT_prefs_show_all_panels(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MenuEntry(NamedTuple):
+    id: str
+    label: str
+
+
+class MenuGroup(NamedTuple):
+    id: str
+    label: str
+    entries: tuple[MenuEntry, ...]
+
+
+MENU_ADD_DRAWABLE = "VIEW3D_MT_add.SOLLUMZ_MT_primitive_add_drawable"
+MENU_ADD_FRAGMENT = "VIEW3D_MT_add.SOLLUMZ_MT_primitive_add_fragment"
+MENU_ADD_LIGHT = "VIEW3D_MT_add.SOLLUMZ_MT_add_light"
+MENU_FILE_IMPORT = "TOPBAR_MT_file_import.sollumz_import_assets"
+MENU_FILE_EXPORT = "TOPBAR_MT_file_export.sollumz_export_assets"
+
+MENU_GROUPS = (
+    MenuGroup("VIEW3D_MT_add", "3D Viewport › Add", (
+        MenuEntry(MENU_ADD_DRAWABLE, "Drawable"),
+        MenuEntry(MENU_ADD_FRAGMENT, "Fragment"),
+        MenuEntry(MENU_ADD_LIGHT, "Light"),
+    )),
+    MenuGroup("TOPBAR_MT_file", "Top Bar › File", (
+        MenuEntry(MENU_FILE_IMPORT, "Import › RAGE Asset"),
+        MenuEntry(MENU_FILE_EXPORT, "Export › RAGE Asset"),
+    )),
+)
+
+
+def is_menu_hidden(menu_id: str, context: Optional[Context] = None) -> bool:
+    return get_addon_preferences(context).is_menu_hidden(menu_id)
+
+
+def draw_menus_prefs_section(layout: UILayout):
+    """Draw the menu list with a show/hide toggle on each menu."""
+    row = layout.row()
+    row.label(text="Menus")
+    subrow = row.row()
+    subrow.alignment = "RIGHT"
+    subrow.operator(SOLLUMZ_OT_prefs_show_all_menus.bl_idname, text="   Show All   ", icon="HIDE_OFF")
+
+    box = layout.box()
+    for group in MENU_GROUPS:
+        if bpy.app.version >= (4, 1, 0):
+            group_header, group_body = box.panel(f"sollumz_prefs_ui_menus_group_{group.id}", default_closed=True)
+        else:
+            group_header, group_body = box, box
+        group_header.label(text=group.label)
+        if group_body:
+            for entry in group.entries:
+                _draw_entry(group_body, entry)
+
+
+def _draw_entry(layout: UILayout, entry: MenuEntry):
+    row = layout.row(align=True)
+    row.alignment = "LEFT"
+    row.label(text="", icon="BLANK1")
+    row.operator(
+        SOLLUMZ_OT_prefs_toggle_menu_visibility.bl_idname,
+        text=entry.label,
+        icon="CHECKBOX_DEHLT" if is_menu_hidden(entry.id) else "CHECKBOX_HLT",
+        emboss=False,
+    ).menu_id = entry.id
+
+
+class SOLLUMZ_OT_prefs_toggle_menu_visibility(bpy.types.Operator):
+    """Show or hide this menu"""
+    bl_idname = "sollumz.prefs_toggle_menu_visibility"
+    bl_label = "Toggle Menu Visibility"
+    bl_options = {"INTERNAL"}
+
+    menu_id: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        prefs = get_addon_preferences(context)
+        prefs.set_menu_hidden(self.menu_id, not prefs.is_menu_hidden(self.menu_id))
+        tag_redraw_all_areas(context)
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_prefs_show_all_menus(bpy.types.Operator):
+    """Show all menus hidden in the menu list"""
+    bl_idname = "sollumz.prefs_show_all_menus"
+    bl_label = "Show All"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return len(get_addon_preferences(context).hidden_menus) > 0
+
+    def execute(self, context):
+        get_addon_preferences(context).clear_hidden_menus()
+        tag_redraw_all_areas(context)
+        return {"FINISHED"}
+
+
 def draw_add_menu(self, context):
+    menus = [
+        menu_idname
+        for menu_id, menu_idname in (
+            (MENU_ADD_DRAWABLE, "SOLLUMZ_MT_primitive_add_drawable"),
+            (MENU_ADD_FRAGMENT, "SOLLUMZ_MT_primitive_add_fragment"),
+            (MENU_ADD_LIGHT, "SOLLUMZ_MT_add_light"),
+        )
+        if not is_menu_hidden(menu_id, context)
+    ]
+    if not menus:
+        return
+
     layout = self.layout
     layout.separator()
-    layout.menu("SOLLUMZ_MT_primitive_add_drawable", icon_value=icon_manager.get_icon("sollumz_icon"))
-    layout.menu("SOLLUMZ_MT_primitive_add_fragment", icon_value=icon_manager.get_icon("sollumz_icon"))
-    layout.menu("SOLLUMZ_MT_add_light", icon_value=icon_manager.get_icon("sollumz_icon"))
+    for menu_idname in menus:
+        layout.menu(menu_idname, icon_value=icon_manager.get_icon("sollumz_icon"))
+
+
+GIZMO_DISPLAY_SECTION_ID = "VIEW3D_PT_gizmo_display.sollumz"
+
+panel_visibility().add_section("VIEW_3D", "HEADER", "Viewport Gizmos", GIZMO_DISPLAY_SECTION_ID, "Sollumz")
 
 
 def draw_gizmo_display_options(self, context):
+    if panel_visibility().is_hidden(GIZMO_DISPLAY_SECTION_ID):
+        return
+
     scene = context.scene
     layout = self.layout
     layout.separator()
