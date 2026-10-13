@@ -964,13 +964,6 @@ class SollumzAddonPreferences(AddonPreferences):
         update=_on_show_version_update
     )
 
-    extra_color_swatches: BoolProperty(
-        name="Extra Vertex Color Swatches",
-        description="Add 3 extra color swatches to the Vertex Painter Panel (Max 6)",
-        default=True,
-        update=_save_preferences_on_update
-    )
-
     sollumz_icon_header: BoolProperty(
         name="Show Sollumz icon",
         description="Show the Sollumz icon in properties section headers",
@@ -1519,7 +1512,6 @@ class SollumzAddonPreferences(AddonPreferences):
 
     def draw_ui(self, context, layout: UILayout):
         layout.prop(self, "show_version_in_statusbar")
-        layout.prop(self, "extra_color_swatches")
         layout.prop(self, "sollumz_icon_header")
 
         _line_separator(layout, factor=2.0)
