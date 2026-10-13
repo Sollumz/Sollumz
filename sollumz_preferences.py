@@ -964,12 +964,6 @@ class SollumzAddonPreferences(AddonPreferences):
         update=_on_show_version_update
     )
 
-    sollumz_icon_header: BoolProperty(
-        name="Show Sollumz icon",
-        description="Show the Sollumz icon in properties section headers",
-        default=True,
-        update=_save_preferences_on_update
-    )
     use_text_name_as_mat_name: BoolProperty(
         name="Use Texture Name as Material Name",
         description="Use the name of the texture as the material name",
@@ -1512,7 +1506,6 @@ class SollumzAddonPreferences(AddonPreferences):
 
     def draw_ui(self, context, layout: UILayout):
         layout.prop(self, "show_version_in_statusbar")
-        layout.prop(self, "sollumz_icon_header")
 
         _line_separator(layout, factor=2.0)
 

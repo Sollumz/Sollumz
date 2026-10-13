@@ -1,7 +1,6 @@
 import bpy
 import bpy.utils.previews
 from pathlib import Path
-from .sollumz_preferences import get_addon_preferences
 
 
 ICON_DIR = Path(__file__).parent / "icons"
@@ -34,12 +33,7 @@ class IconManager:
         if name not in self._icons:
             return
 
-        if name != "sollumz_icon":
-            panel.layout.label(text="", icon_value=self.get_icon(name))
-        else:
-            preferences = get_addon_preferences(bpy.context)
-            if preferences.sollumz_icon_header:
-                panel.layout.label(text="", icon_value=self.get_icon(name))
+        panel.layout.label(text="", icon_value=self.get_icon(name))
 
     def register(self):
         self._icons_preview_collection = pcoll = bpy.utils.previews.new()
