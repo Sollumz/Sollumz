@@ -198,11 +198,12 @@ class VehicleLightID(str, Enum):
     EXTRA_FRONT_RIGHT = "15"
     EXTRA_REAR_LEFT = "16"
     EXTRA_REAR_RIGHT = "17"
+    TAXI_LIGHT = "18"
     CUSTOM = "custom"
 
 
 MIN_VEHICLE_LIGHT_ID = 0
-MAX_VEHICLE_LIGHT_ID = 17
+MAX_VEHICLE_LIGHT_ID = 18
 
 
 FRAGMENT_TYPES = [
@@ -366,6 +367,7 @@ SOLLUMZ_UI_NAMES = {
     VehicleLightID.EXTRA_FRONT_RIGHT: "Extra Front Right (extralight_2)",
     VehicleLightID.EXTRA_REAR_LEFT: "Extra Rear Left (extralight_3)",
     VehicleLightID.EXTRA_REAR_RIGHT: "Extra Rear Right (extralight_4)",
+    VehicleLightID.TAXI_LIGHT: "Taxi Light (extra_5/6/9)",
 
 }
 

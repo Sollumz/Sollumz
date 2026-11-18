@@ -151,7 +151,7 @@ class SOLLUMZ_PT_VEHICLE_TOOLS_PANEL(FragmentToolChildPanel, bpy.types.Panel):
             light_id = context.scene.selected_vehicle_light_id
             if light_id == -1:
                 light_id = "N/A"
-            elif 0 <= light_id <= 17:
+            elif MIN_VEHICLE_LIGHT_ID <= light_id <= MAX_VEHICLE_LIGHT_ID:
                 light_id_enum = VehicleLightID(str(light_id))
                 light_id = f"{SOLLUMZ_UI_NAMES[light_id_enum]} ({light_id})"
 
