@@ -576,3 +576,20 @@ def flip_uv(uv):
 def get_mesh_tri_count(mesh: bpy.types.Mesh) -> int:
     """Count triangles in a mesh (accounting for n-gons)."""
     return len(mesh.loops) - len(mesh.polygons) * 2
+
+
+def mesh_corner_verts(mesh: bpy.types.Mesh) -> NDArray[np.int32]:
+    """Vertex index of each face corner."""
+    corner_verts = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", corner_verts)
+    return corner_verts
+
+
+def mesh_corner_materials(mesh: bpy.types.Mesh) -> NDArray[np.int32]:
+    """Material index of each face corner."""
+    material_indices = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("material_index", material_indices)
+    loop_totals = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("loop_total", loop_totals)
+    # Face corners are stored contiguously in face order
+    return np.repeat(material_indices, loop_totals)

@@ -7,14 +7,14 @@ from mathutils import Matrix, Vector
 from itertools import chain
 
 from szio.gta5 import AssetFormat, AssetVersion, AssetTarget, FragVehicleWindow
-from ..tools.meshhelper import get_combined_bound_box
-from ..shared.geometry import get_mass_properties_of_box
-from ..sollumz_helper import find_sollumz_parent
-from ..sollumz_properties import BOUND_POLYGON_TYPES, BOUND_TYPES, MaterialType, SollumType, VehicleLightID
-from ..tools.blenderhelper import add_child_of_bone_constraint, create_blender_object, create_empty_object, get_child_of_bone
-from ..ybn.collision_materials import collisionmats
-from ..dependencies import IS_SZIO_NATIVE_AVAILABLE
-from ..shared.object_hierarchy import ObjectHierarchySnapshot
+from ...tools.meshhelper import get_color_attr_name, get_combined_bound_box
+from ...shared.geometry import get_mass_properties_of_box
+from ...sollumz_helper import find_sollumz_parent
+from ...sollumz_properties import BOUND_POLYGON_TYPES, BOUND_TYPES, MaterialType, SollumType, VehicleLightID
+from ...tools.blenderhelper import add_child_of_bone_constraint, create_blender_object, create_empty_object, get_child_of_bone
+from ...ybn.collision_materials import collisionmats
+from ...dependencies import IS_SZIO_NATIVE_AVAILABLE
+from ...shared.object_hierarchy import ObjectHierarchySnapshot
 
 
 class SOLLUMZ_OT_CREATE_FRAGMENT(bpy.types.Operator):
@@ -194,16 +194,26 @@ class SOLLUMZ_OT_SET_LIGHT_ID(bpy.types.Operator):
             light_id = int(set_light_id)
 
         alpha = light_id / 255
+        color_attr_name = get_color_attr_name(0)
 
         for obj in selected_mesh_objs:
-            bm = bmesh.from_edit_mesh(obj.data)
-            try:
-                if not bm.loops.layers.color:
-                    self.report(
-                        {"INFO"}, f"'{obj.name}' has no 'Face Corner > Byte Color' color attribute layers! Skipping...")
-                    continue
+            mesh = obj.data
+            existing_attr = mesh.attributes.get(color_attr_name, None)
+            if existing_attr is not None and (
+                existing_attr.domain != "CORNER" or existing_attr.data_type != "BYTE_COLOR"
+            ):
+                self.report(
+                    {"WARNING"},
+                    f"'{obj.name}' has a '{color_attr_name}' attribute that is not 'Face Corner > Byte Color'! "
+                    "Skipping...",
+                )
+                continue
 
-                color_layer = bm.loops.layers.color[0]
+            bm = bmesh.from_edit_mesh(mesh)
+            try:
+                color_layer = bm.loops.layers.color.get(color_attr_name, None)
+                if color_layer is None:
+                    color_layer = bm.loops.layers.color.new(color_attr_name)
 
                 for face in bm.faces:
                     if not face.select:
@@ -211,6 +221,8 @@ class SOLLUMZ_OT_SET_LIGHT_ID(bpy.types.Operator):
 
                     for loop in face.loops:
                         loop[color_layer][3] = alpha
+
+                bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
             finally:
                 bm.free()
 
@@ -248,10 +260,9 @@ class SOLLUMZ_OT_SELECT_LIGHT_ID(bpy.types.Operator):
             mesh = obj.data
             bm = bmesh.from_edit_mesh(mesh)
             try:
-                if not bm.loops.layers.color:
+                color_layer = bm.loops.layers.color.get(get_color_attr_name(0), None)
+                if color_layer is None:
                     continue
-
-                color_layer = bm.loops.layers.color[0]
 
                 face_inds = self.get_light_id_faces(bm, color_layer, light_id)
             finally:
@@ -274,7 +285,7 @@ class SOLLUMZ_OT_SELECT_LIGHT_ID(bpy.types.Operator):
 
         for face in bm.faces:
             for loop in face.loops:
-                loop_light_id = int(loop[color_layer][3] * 255)
+                loop_light_id = round(loop[color_layer][3] * 255)
 
                 if loop_light_id == light_id:
                     face_inds.append(face.index)
@@ -487,9 +498,9 @@ class SOLLUMZ_OT_vehicle_preview_generated_windows(bpy.types.Operator):
         frag_obj = find_sollumz_parent(obj, SollumType.FRAGMENT)
 
         from gpu_extras.batch import batch_for_shader
-        from ..tools.utils import multiply_homogeneous
-        from ..iecontext import export_context_scope, ExportContext, ExportSettings
-        from .yftexport import export_yft
+        from ...tools.utils import multiply_homogeneous
+        from ...iecontext import export_context_scope, ExportContext, ExportSettings
+        from ..yftexport import export_yft
         with export_context_scope(ExportContext(frag_obj.name, ExportSettings((AssetTarget(AssetFormat.NATIVE, AssetVersion.GEN8),)))):
             frag_bundle = export_yft(frag_obj)
 

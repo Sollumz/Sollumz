@@ -13,6 +13,7 @@ import bmesh
 from enum import IntEnum
 
 from ..tools.blenderhelper import remove_number_suffix
+from ..tools.meshhelper import get_color_attr_name
 from ..sollumz_properties import (
     SOLLUMZ_UI_NAMES,
     SollumType,
@@ -526,17 +527,16 @@ def get_light_id_of_selection(self):
         mesh = obj.data
         bm = bmesh.from_edit_mesh(mesh)
         try:
-            if not bm.loops.layers.color:
+            color_layer = bm.loops.layers.color.get(get_color_attr_name(0), None)
+            if color_layer is None:
                 continue
-
-            color_layer = bm.loops.layers.color[0]
 
             for face in bm.faces:
                 if not face.select:
                     continue
 
                 for loop in face.loops:
-                    loop_light_id = int(loop[color_layer][3] * 255)
+                    loop_light_id = round(loop[color_layer][3] * 255)
 
                     if light_id != -1 and loop_light_id != light_id:
                         return -1

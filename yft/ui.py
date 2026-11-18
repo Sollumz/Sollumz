@@ -27,6 +27,7 @@ from .operators import (
     SOLLUMZ_OT_GENERATE_WHEEL_INSTANCES,
     SOLLUMZ_OT_vehicle_preview_generated_windows,
 )
+from .operators.light_ids import SOLLUMZ_OT_light_ids_from_bones
 from .gta5.presets.bone_fragment_physics import SOLLUMZ_PT_bone_fragment_physics_presets
 from ..shared.object_hierarchy import ObjectHierarchySnapshot
 
@@ -128,6 +129,7 @@ class SOLLUMZ_PT_VEHICLE_TOOLS_PANEL(FragmentToolChildPanel, bpy.types.Panel):
         layout.separator()
 
         layout.label(text="Light IDs", icon="OUTLINER_OB_LIGHT")
+        layout.operator(SOLLUMZ_OT_light_ids_from_bones.bl_idname, icon="BONE_DATA")
         row = layout.row(align=True)
         row.operator(SOLLUMZ_OT_SET_LIGHT_ID.bl_idname, icon="OUTLINER_OB_LIGHT")
         row.prop(context.scene, "set_vehicle_light_id", text="")
