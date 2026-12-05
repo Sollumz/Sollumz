@@ -1,6 +1,8 @@
 import functools
 
+import bpy
 from bpy.props import (
+    BoolProperty,
     FloatVectorProperty,
 )
 from bpy.types import (
@@ -80,7 +82,12 @@ class SOLLUMZ_GGT_maps(GizmoGroup):
 
     @classmethod
     def poll(cls, context):
-        return context.space_data.overlay.show_extras and (maps := get_maps(context)) and len(maps.groups) > 0
+        return (
+            context.scene.sz_show_map_tcm_gizmo and
+            context.space_data.overlay.show_extras and
+            (maps := get_maps(context)) and
+            len(maps.groups) > 0
+        )
 
     def setup(self, context):
         self.extents_gizmos = []
@@ -124,3 +131,15 @@ class SOLLUMZ_GGT_maps(GizmoGroup):
         for i in range(extents_gz_idx, len(self.extents_gizmos)):
             self.gizmos.remove(self.extents_gizmos[i])
         del self.extents_gizmos[extents_gz_idx:]
+
+
+def register():
+    bpy.types.Scene.sz_show_map_tcm_gizmo = BoolProperty(
+        name="Show Map Timecycle Modifier Gizmo",
+        description="Show the extents of the map timecycle modifiers while the Timecycle Modifiers panel is open",
+        default=True,
+    )
+
+
+def unregister():
+    del bpy.types.Scene.sz_show_map_tcm_gizmo

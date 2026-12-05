@@ -1,4 +1,5 @@
 import bpy
+from bpy.props import BoolProperty
 from bpy.types import (
     Gizmo,
     GizmoGroup,
@@ -255,6 +256,7 @@ class SOLLUMZ_GGT_lights(GizmoGroup):
     @classmethod
     def poll(cls, context):
         return (
+            (context.scene.sz_show_light_capsule_gizmo or context.scene.sz_show_light_culling_plane_gizmo) and
             context.space_data.show_object_viewport_light and
             context.space_data.overlay.show_extras and
             len(bpy.data.lights) > 0
@@ -277,6 +279,9 @@ class SOLLUMZ_GGT_lights(GizmoGroup):
         color_default = theme.view_3d.light[0:3]
         color_selected = theme.view_3d.object_selected
         color_active = theme.view_3d.object_active
+
+        show_capsule = context.scene.sz_show_light_capsule_gizmo
+        show_culling_plane = context.scene.sz_show_light_culling_plane_gizmo
 
         active_obj = context.view_layer.objects.active
         self.active_light_obj = None
@@ -301,7 +306,7 @@ class SOLLUMZ_GGT_lights(GizmoGroup):
                 color_default
             )
 
-            if light.sollum_type == LightType.CAPSULE:
+            if show_capsule and light.sollum_type == LightType.CAPSULE:
                 length = light.light_properties.extent[0]
                 radius = light.cutoff_distance  # falloff
 
@@ -324,7 +329,7 @@ class SOLLUMZ_GGT_lights(GizmoGroup):
 
                 capsule_gz_idx += 1
 
-            if light.light_flags.enable_culling_plane:
+            if show_culling_plane and light.light_flags.enable_culling_plane:
                 if culling_plane_gz_idx < len(self.culling_plane_gizmos):
                     gz = self.culling_plane_gizmos[culling_plane_gz_idx]
                 else:
@@ -368,5 +373,23 @@ class SOLLUMZ_GGT_lights(GizmoGroup):
             self.gizmos.remove(self.culling_plane_gizmos[i])
         del self.culling_plane_gizmos[culling_plane_gz_idx:]
 
-        self.capsule_manipulator.draw_prepare(context, self.active_light_obj)
-        self.culling_plane_manipulator.draw_prepare(context, self.active_light_obj)
+        self.capsule_manipulator.draw_prepare(context, self.active_light_obj if show_capsule else None)
+        self.culling_plane_manipulator.draw_prepare(context, self.active_light_obj if show_culling_plane else None)
+
+
+def register():
+    bpy.types.Scene.sz_show_light_capsule_gizmo = BoolProperty(
+        name="Show Light Capsule Gizmo",
+        description="Show the shape of capsule lights and the handles to resize the active one",
+        default=True,
+    )
+    bpy.types.Scene.sz_show_light_culling_plane_gizmo = BoolProperty(
+        name="Show Light Culling Plane Gizmo",
+        description="Show the culling plane of lights and the handles to move and rotate the active one",
+        default=True,
+    )
+
+
+def unregister():
+    del bpy.types.Scene.sz_show_light_capsule_gizmo
+    del bpy.types.Scene.sz_show_light_culling_plane_gizmo

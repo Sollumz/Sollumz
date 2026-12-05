@@ -1086,6 +1086,32 @@ def draw_add_menu(self, context):
     layout.menu("SOLLUMZ_MT_add_light", icon_value=icon_manager.get_icon("sollumz_icon"))
 
 
+def draw_gizmo_display_options(self, context):
+    scene = context.scene
+    layout = self.layout
+    layout.separator()
+    if bpy.app.version >= (4, 1, 0):
+        header, body = layout.panel("sollumz_gizmo_display", default_closed=False)
+    else:
+        # Good enough to always display the panel contents when UILayout.panel is not available
+        header, body = layout, layout
+    header.label(text="Sollumz", icon_value=icon_manager.get_icon("sollumz_icon"))
+    if body is None:
+        return
+
+    col = body.column()
+    col.active = context.space_data.show_gizmo
+    col.label(text="Light")
+    col.prop(scene, "sz_show_light_capsule_gizmo", text="Capsule")
+    col.prop(scene, "sz_show_light_culling_plane_gizmo", text="Culling Plane")
+    col.label(text="MLO")
+    col.prop(scene, "show_room_gizmo", text="Rooms")
+    col.prop(scene, "show_portal_gizmo", text="Portals")
+    col.prop(scene, "show_mlo_tcm_gizmo", text="Timecycle Modifiers")
+    col.label(text="Map")
+    col.prop(scene, "sz_show_map_tcm_gizmo", text="Timecycle Modifiers")
+
+
 def statusbar_draw_sollumz_version(header, context):
     from .meta import sollumz_version
     layout = header.layout.row(align=True)
@@ -1105,11 +1131,13 @@ def register():
     if get_addon_preferences().show_version_in_statusbar:
         statusbar_register_draw()
     bpy.types.VIEW3D_MT_add.append(draw_add_menu)
+    bpy.types.VIEW3D_PT_gizmo_display.append(draw_gizmo_display_options)
 
 
 def unregister():
     statusbar_unregister_draw()
     bpy.types.VIEW3D_MT_add.remove(draw_add_menu)
+    bpy.types.VIEW3D_PT_gizmo_display.remove(draw_gizmo_display_options)
 
 
 def pre_register_classes(classes):
