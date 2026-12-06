@@ -1270,6 +1270,8 @@ def unregister():
 def pre_register_classes(classes):
     panel_visibility().hook_panels(classes)
 
+    SOLLUMZ_PT_TOOL_PANEL.bl_icon_value = icon_manager.get_icon("sollumz_icon")
+
 
 def post_unregister_classes():
     panel_visibility().unhook_panels()
