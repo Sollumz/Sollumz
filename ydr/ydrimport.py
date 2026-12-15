@@ -510,6 +510,9 @@ def add_bone(armature: Armature, bone: SkelBone):
 def set_bone_properties(armature: Armature, bone: SkelBone):
     bl_bone = armature.bones[bone.name]
     bl_bone.bone_properties.tag = bone.tag
+    # not available in older versions of szio
+    inverse_offset = getattr(bone, "inverse_offset", None)
+    bl_bone.bone_properties.inverse_offset = inverse_offset if inverse_offset is not None else (0.0, 0.0, 0.0)
 
     for _flag in bone.flags:
         # LimitRotation and Unk0 have their special meanings, can be deduced if needed when exporting
