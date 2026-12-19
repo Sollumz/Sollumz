@@ -62,6 +62,11 @@ class TextureImageSourceSlot(PropertyGroup):
     image: PointerProperty(type=Image, name="Image")
     use: BoolProperty(name="Use Image")
 
+    def get_name(self) -> str:
+        return get_texture_name(self.image)
+
+    name: StringProperty(name="Name", get=get_name)
+
 
 class TextureImageSourceSlotSelectionAccess(MultiSelectAccess):
     use: MultiSelectProperty()
@@ -78,6 +83,17 @@ class TextureImageSource(PropertyGroup):
         default="OBJECT",
     )
     images: MultiSelectCollection[TextureImageSourceSlot, TextureImageSourceSlotSelectionAccess]
+
+    def get_name(self) -> str:
+        match self.source_type:
+            case "OBJECT":
+                return self.object_name
+            case "COLLECTION":
+                return self.collection_name
+
+        return ""
+
+    name: StringProperty(name="Name", get=get_name)
 
     def object_name_search(self, context: Context, _edit_text: str) -> Iterator[str]:
         for obj in context.scene.objects:

@@ -291,7 +291,7 @@ class SOLLUMZ_UL_txd_source_image_list(MultiSelectUIListMixin, UIList):
 
     def draw_item_extra(self, context, layout: UILayout, data, item, icon, active_data, active_propname, index):
         layout.prop(item, "use", text="")
-        layout.label(text=item.image.name)
+        layout.label(text=item.name)
 
     def get_item_icon(self, item) -> str | int:
         return UILayout.icon(item.image) if item.image is not None else "ERROR"
