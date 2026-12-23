@@ -43,6 +43,7 @@ from szio.gta5.maps import MAP_DISTANT_LOD_LIGHT_DTYPE, MAP_GRASS_INSTANCES_UNPA
 from .. import logger
 from ..iecontext import ExportBundle, export_context
 from ..shared.game_assets.asset_info import AssetInfoCache
+from ..shared.math import is_z_only_rotation
 from ..tools.blenderhelper import remove_number_suffix
 from .extents import calc_map_data_extents
 from .grass import evaluated_grass_batch_instances_from_object, partition_grass_batch_instances
@@ -430,7 +431,15 @@ def _export_entity(
     invalid_parent_links: set[bytes],
     locked_map_uuids: set[bytes],
 ) -> Entity | EntityMloInstance:
+    pos, rot, scale_xy, scale_z = calc_map_entity_transforms(e)
+
     entity_flags = EntityFlags(int(e.flags.total))
+    if not is_z_only_rotation(rot):
+        entity_flags |= EntityFlags.ALLOW_FULL_ROTATION
+
+    # Flags to save back in the entity. In locked containers, LOD_IN_PARENT_MAP must be kept as imported, along with
+    # parent_index, so don't include the changes made to it below.
+    saved_entity_flags = entity_flags
 
     # Children found via parent_uuid links (tracks edits in unlocked containers)
     num_children = entity_num_children.get(e.uuid, 0)
@@ -464,13 +473,16 @@ def _export_entity(
         parent_index = -1
         lod_level = EntityLodLevel.ORPHANHD if e.lod_level == "HD" else EntityLodLevel[e.lod_level]
 
+    if e.map_data_uuid not in locked_map_uuids:
+        saved_entity_flags = entity_flags
+    e.flags.total = str(saved_entity_flags.value)
+
     if e.linked_object is not None:
         archetype_name = remove_number_suffix(e.linked_object.name).lower()
         e.archetype_name = archetype_name
     else:
         archetype_name = e.archetype_name
 
-    pos, rot, scale_xy, scale_z = calc_map_entity_transforms(e)
     common = dict(
         archetype_name=archetype_name,
         position=pos,

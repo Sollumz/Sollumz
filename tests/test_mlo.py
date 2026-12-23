@@ -1,5 +1,8 @@
+from math import radians
+
 import bpy
-from szio.gta5 import AssetFormat, AssetTarget, AssetVersion
+from mathutils import Euler
+from szio.gta5 import AssetFormat, AssetTarget, AssetVersion, EntityFlags
 
 from ..iecontext import ExportContext, ExportSettings, export_context_scope
 from ..sollumz_properties import ArchetypeType, SollumType
@@ -266,3 +269,26 @@ def test_mlo_calc_num_exit_portals():
     archetype = scene.ytyps[0].archetypes[0]
 
     assert archetype.calc_num_exit_portals() == 2
+
+
+@assert_logs_no_warnings_or_errors
+def test_mlo_export_tilted_entity_sets_full_rotation_flag():
+    """Entities rotated on more than just the Z axis get the full rotation flag, also saved in the entity itself."""
+    bpy.ops.wm.read_homefile()
+    scene = bpy.context.scene
+
+    archetype = _new_mlo_archetype()
+    ytyp = scene.ytyps[scene.ytyp_index]
+    for rotation in ((radians(30), 0, radians(45)), (0, 0, radians(45))):
+        entity = archetype.new_entity()
+        entity.rotation = Euler(rotation).to_quaternion()
+        entity.flags.total = str(EntityFlags.IS_STATIC.value)
+
+    settings = ExportSettings(targets=(AssetTarget(AssetFormat.CWXML, AssetVersion.GEN8),))
+    with export_context_scope(ExportContext(ytyp.name, settings)):
+        map_types = create_map_types_asset(ytyp)
+
+    expected_flags = [EntityFlags.IS_STATIC | EntityFlags.ALLOW_FULL_ROTATION, EntityFlags.IS_STATIC]
+    assert [e.flags for e in map_types.archetypes[0].entities] == expected_flags
+    assert [e.flags.total for e in archetype.entities] == [str(f.value) for f in expected_flags]
+    assert [e.flags.flag1 for e in archetype.entities] == [True, False]

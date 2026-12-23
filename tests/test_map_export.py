@@ -1,8 +1,11 @@
+from math import radians
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import bpy
+from mathutils import Euler
 from numpy.testing import assert_allclose
+from szio.gta5 import EntityFlags
 
 from ..ymap_next.ymapexport import export_ymap
 from ..ymap_next.properties.map import get_maps
@@ -1121,3 +1124,87 @@ def test_ymap_export_warns_unassigned_items(tmp_path: Path):
     root = _parse_xml(tmp_path / "test_unassigned_warn.ymap.xml")
     names = [_get_text(e, "archetypeName") for e in root.findall("./entities/Item")]
     assert names == ["test_assigned"]
+
+
+def _export_entity_flags(output_dir: Path, map_name: str, archetype_name: str) -> EntityFlags:
+    """Export the most recently created map group and return the exported flags of the entity."""
+    _export_last_map_group(output_dir)
+    root = _parse_xml(output_dir / f"{map_name}.ymap.xml")
+    item = next(e for e in root.findall("./entities/Item") if _get_text(e, "archetypeName") == archetype_name)
+    return EntityFlags(int(_get_value(item, "flags")))
+
+
+@assert_logs_no_errors
+def test_ymap_export_tilted_entity_sets_full_rotation_flag(tmp_path: Path):
+    """Entities rotated on more than just the Z axis get the full rotation flag, also saved in the entity itself."""
+    group, _ = _make_map_group_for_extents("test_full_rotation")
+    tilted, upright = group.entities
+    tilted.rotation = Euler((radians(30), 0, radians(45))).to_quaternion()
+    tilted.flags.total = str(EntityFlags.IS_STATIC.value)
+    upright.rotation = Euler((0, 0, radians(45))).to_quaternion()
+    upright.flags.total = str(EntityFlags.IS_STATIC.value)
+
+    expected_tilted = EntityFlags.IS_STATIC | EntityFlags.ALLOW_FULL_ROTATION
+    assert _export_entity_flags(tmp_path, "test_full_rotation", "test_box_a") == expected_tilted
+    assert _export_entity_flags(tmp_path, "test_full_rotation", "test_box_b") == EntityFlags.IS_STATIC
+
+    assert tilted.flags.total == str(expected_tilted.value)
+    assert tilted.flags.flag1
+    assert upright.flags.total == str(EntityFlags.IS_STATIC.value)
+
+
+@assert_logs_no_errors
+def test_ymap_export_full_rotation_flag_uses_linked_object_rotation(tmp_path: Path):
+    group, _ = _make_map_group_for_extents("test_full_rotation_linked")
+    obj = bpy.data.objects.new("test_box_linked", None)
+    bpy.context.collection.objects.link(obj)
+    obj.rotation_euler = (0, radians(30), 0)
+    bpy.context.view_layer.update()
+    entity = group.entities[0]
+    entity.linked_object = obj
+
+    flags = _export_entity_flags(tmp_path, "test_full_rotation_linked", "test_box_linked")
+
+    assert flags == EntityFlags.ALLOW_FULL_ROTATION
+    assert entity.flags.total == str(EntityFlags.ALLOW_FULL_ROTATION.value)
+
+
+def test_ymap_export_saves_lod_in_parent_map_flag(tmp_path: Path):
+    """LOD_IN_PARENT_MAP computed from the parent link is saved in entities of unlocked containers."""
+    group = _import_partial_subtree()
+    building_a = _find_group_entity(group, "test_hd_building_a")
+    imported_flags = EntityFlags(int(building_a.flags.total))
+    assert EntityFlags.LOD_IN_PARENT_MAP in imported_flags
+
+    # Clear parent
+    parent_uuid = building_a.parent_uuid
+    group.set_entity_parent(building_a, b"")
+    _export_last_map_group(tmp_path)
+    assert EntityFlags(int(building_a.flags.total)) == imported_flags & ~EntityFlags.LOD_IN_PARENT_MAP
+
+    # Restore parent
+    group.set_entity_parent(building_a, parent_uuid)
+    _export_last_map_group(tmp_path)
+    assert EntityFlags(int(building_a.flags.total)) == imported_flags
+
+
+def test_ymap_export_locked_container_only_saves_full_rotation_flag(tmp_path: Path):
+    """In locked containers the full rotation flag is saved, but LOD_IN_PARENT_MAP is kept as imported because it is
+    needed to interpret the imported parent_index.
+    """
+    from uuid import uuid4
+
+    _import_ymaps("test_partition_strm.ymap.xml")
+    group = _last_map_group()
+    assert group.maps[0].incomplete_lod_hierarchy_lock
+    building_a = _find_group_entity(group, "test_hd_building_a")
+    imported_flags = EntityFlags(int(building_a.flags.total))
+    assert EntityFlags.LOD_IN_PARENT_MAP in imported_flags
+
+    building_a.rotation = Euler((radians(30), 0, 0)).to_quaternion()
+    building_a.parent_uuid = uuid4().bytes  # invalid link, so it is exported without LOD_IN_PARENT_MAP
+
+    flags = _export_entity_flags(tmp_path, "test_partition_strm", "test_hd_building_a")
+
+    assert flags == (imported_flags | EntityFlags.ALLOW_FULL_ROTATION) & ~EntityFlags.LOD_IN_PARENT_MAP
+    assert EntityFlags(int(building_a.flags.total)) == imported_flags | EntityFlags.ALLOW_FULL_ROTATION

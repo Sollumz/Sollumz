@@ -25,6 +25,7 @@ from ..tools.meshhelper import (
     get_sphere_radius,
 )
 from ..iecontext import export_context, ExportBundle
+from ..shared.math import is_z_only_rotation
 from .. import sollumz_properties as sz_props
 from .. import logger
 from .properties.mlo import MAX_LIMBO_ROOM_ENTITIES
@@ -134,13 +135,20 @@ def calc_archetype_bounds(archetype: ArchetypeProperties, apply_transforms: bool
 def create_mlo_entity(entity: MloEntityProperties, archetype: ArchetypeProperties) -> MloEntity:
     """Create MLO entity definition from an entity data-block."""
     pos, rot, scale_xy, scale_z = calc_mlo_entity_transforms(entity, archetype)
+
+    flags = EntityFlags(int(entity.flags.total))
+    if not is_z_only_rotation(rot):
+        flags |= EntityFlags.ALLOW_FULL_ROTATION
+        # Update entity flags so the user can see the change
+        entity.flags.total = str(flags.value)
+
     return MloEntity(
         archetype_name=entity.archetype_name,
         position=pos,
         rotation=rot,
         scale_xy=scale_xy,
         scale_z=scale_z,
-        flags=EntityFlags(int(entity.flags.total)),
+        flags=flags,
         guid=0,
         parent_index=-1,
         child_lod_dist=0.0,
