@@ -252,7 +252,7 @@ def test_to_settings_nvtt_snapshot(preset_config_dir, isolated_prefs):
     settings = tc.to_settings()
     assert settings is not None
     assert settings.run is nvtt.run_batch
-    assert settings.executable.name == "nvtt_export.exe"
+    assert settings.executable == Path(nvtt.DEFAULT_EXECUTABLE_PATH)
     assert [r.name for r in settings.presets_for("gta5")] == BUNDLED_PRESET_NAMES
     assert settings.cache_size_limit == 2 * 1024**3
 
