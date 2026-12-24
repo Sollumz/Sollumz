@@ -10,9 +10,13 @@ if ((Get-Command "git" -ErrorAction SilentlyContinue) -eq $null)
   Throw "'git' not available in PATH!"
 }
 
-# Gets the szio version pinned in dependencies.py at the given revision, or $null if there is none
+# Gets the szio version pinned in dependencies/__init__.py (dependencies.py in older revisions) at the given revision, or
+# $null if there is none
 function Get-SzioVersion([string]$Rev) {
-  $deps = (& git show "${Rev}:dependencies.py" 2>$null) -join "`n"
+  $deps = (& git show "${Rev}:dependencies/__init__.py" 2>$null) -join "`n"
+  if (-not $deps) {
+    $deps = (& git show "${Rev}:dependencies.py" 2>$null) -join "`n"
+  }
   if ($deps -match '(?s)Dependency\(\s*"szio",.*?"(\d+\.\d+\.\d+[^"]*)"') {
     return $Matches[1]
   }
@@ -34,7 +38,7 @@ $patch = $versionComponents[2]
 $szioVersion = Get-SzioVersion "HEAD"
 if ($szioVersion -match "\.dev\d*$")
 {
-  Write-Warning "szio is pinned to development version $szioVersion. Remember to do a szio release first and update the pinned version in 'dependencies.py'."
+  Write-Warning "szio is pinned to development version $szioVersion. Remember to do a szio release first and update the pinned version in 'dependencies/__init__.py'."
 }
 
 # Remember the commit before the release changes, to tell how to revert them

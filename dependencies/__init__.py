@@ -1,7 +1,8 @@
 import os
+import shutil
 import sys
 import textwrap
-from collections.abc import Sequence
+import traceback
 from enum import Enum, auto
 from pathlib import Path
 from typing import NamedTuple
@@ -17,18 +18,45 @@ from bpy.types import (
     UILayout,
 )
 
+from . import installer
+
 
 class Dependency(NamedTuple):
     name: str
     ui_label: str
     required: bool
-    supported: bool
     license_url: str
     description: str
     safe_to_reload: bool
-    extra_index_url: str
     version: str
-    hashes: tuple[str, ...]
+    url: str
+    """Address of the wheels. `{version}`, `{tags}` and `{python}`, are replaced."""
+    wheels: dict[str, str]
+    """SHA-256 of each wheel by its tags: `{python}-{abi}-{platform}`."""
+
+    @property
+    def tags(self) -> str | None:
+        """Tags of the wheel for this Python and platform, if there is one."""
+        return next(filter(is_wheel_compatible, self.wheels), None)
+
+    @property
+    def supported(self) -> bool:
+        return self.tags is not None
+
+
+def is_wheel_compatible(tags: str) -> bool:
+    """Whether a wheel is for this Python and platform."""
+    import sysconfig
+
+    python, _, wheel_platform = tags.split("-")
+    if python not in {"py3", f"cp{sys.version_info[0]}{sys.version_info[1]}"}:
+        return False
+    if wheel_platform == "any":
+        return True
+
+    system = {"win32": "win", "linux": "manylinux", "darwin": "macosx"}.get(sys.platform)
+    architecture = sysconfig.get_platform().rpartition("-")[2]  # e.g. win-amd64, linux-x86_64, macosx-11.0-arm64
+    return system is not None and wheel_platform.startswith(system) and wheel_platform.endswith(f"_{architecture}")
 
 
 DEPENDENCIES = (
@@ -36,34 +64,29 @@ DEPENDENCIES = (
         "szio",
         "szio",
         True,
-        True,
         "",
         "Core functionality for import/export of asset files.",
         True,
-        "",
         "1.4.0",
-        ("eb5f1d3a20aa344a724acef1f01823cf63e35c47e96c1eb4a72d648d51ab32b7",),
+        "https://files.pythonhosted.org/packages/{python}/s/szio/szio-{version}-{tags}.whl",
+        {"py3-none-any": "eb5f1d3a20aa344a724acef1f01823cf63e35c47e96c1eb4a72d648d51ab32b7"},
     ),
     Dependency(
         "pymateria",
         "PyMateria",
         False,
-        sys.platform == "win32",
         "https://static.cfx.re/PyMateria-License-Agreement.pdf",
         "Allows direct binary assets import/export and automatic vehicle shattermap generation using the Materia library.",
         False,
-        "https://static.cfx.re/whl/",
         "0.2.1",
-        (
-            {
-                # win amd64
-                (3, 10): "9a05cc0ef9201fa23d976b76c1f0574b8638538f3454369350c40c554fa27451",
-                (3, 11): "ea04a825be9c947d99f99ae25e1a5f0d24838b83d8e22a791807418cbf150598",
-                (3, 12): "a6ebb55923356ec8cf413d013741eff41fe91f44427650efc1da96a84583d2a2",
-                (3, 13): "c3dcc4e6c83b6bdcc930e5594b6da7753dd9a1e87573e8db472e363de5a2d5a6",
-                (3, 14): "e74b91d150125644db53c414a7740c0e4ed74fa811ff1c45a492a08368075798",
-            }.get(sys.version_info[:2], "unknown"),
-        ),
+        "https://static.cfx.re/whl/pymateria-{version}-{tags}.whl",
+        {
+            "cp310-cp310-win_amd64": "9a05cc0ef9201fa23d976b76c1f0574b8638538f3454369350c40c554fa27451",
+            "cp311-cp311-win_amd64": "ea04a825be9c947d99f99ae25e1a5f0d24838b83d8e22a791807418cbf150598",
+            "cp312-cp312-win_amd64": "a6ebb55923356ec8cf413d013741eff41fe91f44427650efc1da96a84583d2a2",
+            "cp313-cp313-win_amd64": "c3dcc4e6c83b6bdcc930e5594b6da7753dd9a1e87573e8db472e363de5a2d5a6",
+            "cp314-cp314-win_amd64": "e74b91d150125644db53c414a7740c0e4ed74fa811ff1c45a492a08368075798",
+        },
     ),
 )
 
@@ -105,22 +128,20 @@ def dependencies_available_state() -> dict[str, DependencyState]:
 
 
 def site_packages_path() -> Path:
-    from .known_paths import data_directory_path
+    from ..known_paths import data_directory_path
 
     ver_major, ver_minor = sys.version_info[:2]
     return Path(data_directory_path()) / "lib" / f"python{ver_major}.{ver_minor}" / "site-packages"
 
 
-def requirements_path() -> Path:
-    from .known_paths import data_directory_path
+def download_path() -> Path:
+    from ..known_paths import data_directory_path
 
-    data_dir = Path(data_directory_path())
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return data_dir / "requirements.txt"
+    return Path(data_directory_path()) / "download"
 
 
 def offline_index_path() -> Path:
-    return Path(__file__).parent / "offline_index"
+    return Path(__file__).parent.parent / "offline_index"
 
 
 def has_online_access() -> bool:
@@ -138,93 +159,72 @@ def has_required_dependencies() -> bool:
     )
 
 
-def generate_requirements_file_contents(
-    dependencies: Sequence[Dependency],
-    offline_index: str | None,
-) -> str:
-    r = ""
+def dependency_wheel(dep: Dependency, offline_index: Path | None) -> installer.Wheel:
+    url = dep.url.format(version=dep.version, tags=dep.tags, python=dep.tags.partition("-")[0])
+    wheel = installer.Wheel(dep.name, dep.ui_label, url, dep.wheels[dep.tags])
     if offline_index:
-        r += "--no-index\n"
-        r += f"--find-links {offline_index}\n"
-    else:
-        for dep in dependencies:
-            if not dep.extra_index_url:
-                continue
-
-            r += f"--extra-index-url {dep.extra_index_url}\n"
-
-    for dep in dependencies:
-        assert dep.name
-        assert dep.version
-        assert dep.hashes
-
-        r += f"{dep.name}=={dep.version} "
-        r += " ".join(f"--hash=sha256:{h}" for h in dep.hashes)
-        r += "\n"
-
-    return r
+        wheel = wheel._replace(url=(offline_index / wheel.filename).as_uri())
+    return wheel
 
 
 def filter_dependencies_to_install(
-    dependencies: Sequence[Dependency],
+    dependencies: tuple[Dependency, ...],
     optional_dependencies_to_install: set[str],
 ) -> list[Dependency]:
     return [d for d in dependencies if d.supported and (d.required or d.name in optional_dependencies_to_install)]
 
 
-def build_install_dependencies_command(
-    requirements_file: str,
-    site_packages: str,
-) -> list[str]:
-    return [
-        sys.executable,
-        "-m",
-        "pip",
-        "install",
-        "-v",
-        "--target",
-        site_packages,
-        "--no-deps",
-        "--require-hashes",
-        "-r",
-        requirements_file,
-    ]
+class DependenciesInstallation:
+    """Installs the dependencies, in two steps: the download, that runs in the background, and `finish()`.
+
+    Nothing that is already installed changes until `finish()`.
+    """
+
+    def __init__(self, optional_dependencies_to_install: set[str]):
+        from ..meta import sollumz_version
+
+        offline_index = offline_index_path()
+        dependencies = filter_dependencies_to_install(DEPENDENCIES, optional_dependencies_to_install)
+        self._wheels = [dependency_wheel(d, offline_index if offline_index.is_dir() else None) for d in dependencies]
+        self.download = installer.Download(
+            self._wheels,
+            download_path(),
+            f"Sollumz/{sollumz_version()}",
+        )
+
+    def finish(self):
+        """Call when the download is done. Raises an exception if it failed or the dependencies cannot be installed."""
+        if self.download.error:
+            raise installer.InstallError(self.download.error)
+
+        wheels = {w.name: self.download.directory / w.filename for w in self._wheels}
+        installer.install(
+            site_packages_path(),
+            wheels,
+            uninstall=tuple(d.name for d in DEPENDENCIES if d.name not in wheels),
+        )
+        shutil.rmtree(self.download.directory, ignore_errors=True)
 
 
-def install_dependencies(online_access_override: bool = False, optional_dependencies_to_install: set[str] = set()):
-    import subprocess
+def build_error_report(log: str) -> str:
+    import platform
 
-    site_packages = site_packages_path()
-    offline_index = offline_index_path()
-    has_offline_index = offline_index.is_dir()
+    from ..meta import sollumz_version
 
-    if not online_access_override and not has_online_access() and not has_offline_index:
-        return False
-
-    if site_packages.is_dir():
-        # Rename existing site-packages instead of directly delete it because .pyd files may still be in use and
-        # wouldn't be possible to delete them
-        site_packages_old = site_packages.with_name("site-packages.old")
-        if site_packages_old.is_dir():
-            import shutil
-
-            shutil.rmtree(site_packages_old)
-
-        site_packages.rename(site_packages_old)
-
-    dependencies_to_install = filter_dependencies_to_install(DEPENDENCIES, optional_dependencies_to_install)
-    requirements_contents = generate_requirements_file_contents(
-        dependencies_to_install, str(offline_index) if has_offline_index else None
+    report = "\n".join(
+        (
+            f"Sollumz {sollumz_version()}, Blender {bpy.app.version_string}, Python {platform.python_version()}",
+            f"{platform.platform()}, {platform.machine()}",
+            f"Installing to: {site_packages_path()}",
+            "",
+            log,
+        )
     )
-    requirements_file = requirements_path()
-    requirements_file.write_text(requirements_contents)
-    cmd = build_install_dependencies_command(
-        str(requirements_file),
-        str(site_packages),
-    )
-    print(f"{cmd=}")
-    retcode = subprocess.call(cmd)
-    return retcode == 0
+    # Paths usually contain the name of the user.
+    home = str(Path.home())
+    for path in (home.replace("\\", "\\\\"), home, home.replace("\\", "/")):
+        report = report.replace(path, "~")
+    return report
 
 
 def mount_dependencies():
@@ -243,7 +243,9 @@ def mount_dependencies():
         any_missing_dependencies = any(s != DependencyState.INSTALLED for s in state.values())
         if any_missing_dependencies:
             unmount_dependencies()
-            install_dependencies(online_access_override=True, optional_dependencies_to_install={"pymateria"})
+            installation = DependenciesInstallation({"pymateria"})
+            installation.download.wait()
+            installation.finish()
             _add_site_packages()
             state = dependencies_available_state()
 
@@ -304,6 +306,110 @@ OFFLINE_MSG = (
 
 _minimal_classes = []
 
+_installation: DependenciesInstallation | None = None
+_installation_options: set[str] = set()
+_error = ""
+_error_report = ""
+
+
+def _start_installation(optional_dependencies_to_install: set[str]):
+    global _installation, _installation_options, _error
+    if _installation:
+        return
+
+    _error = ""
+    _installation_options = optional_dependencies_to_install
+    try:
+        _installation = DependenciesInstallation(optional_dependencies_to_install)
+    except Exception as e:
+        _fail_installation(e)
+        return
+
+    bpy.app.timers.register(_update_installation, persistent=True)
+    _redraw_installation()
+
+
+def _update_installation() -> float | None:
+    """Timer that follows the download, then installs what was downloaded."""
+    global _installation, _needs_restart
+    if not _installation:
+        return None
+
+    log = ""
+    try:
+        if not _installation.download.update():
+            _redraw_installation()
+            return 0.1
+
+        log = _installation.download.log()
+        state = dependencies_available_state()
+        should_restart = any(
+            (not dep.safe_to_reload and state[dep.name] == DependencyState.INSTALLED_OUTDATED)
+            for dep in DEPENDENCIES_OPTIONAL
+        )
+        _installation.finish()
+    except Exception as e:
+        _installation = None
+        _fail_installation(e, log)
+        return None
+
+    _installation = None
+    _needs_restart = should_restart
+    _redraw_installation()
+    if _needs_restart:
+        print("Successfully installed dependencies. Please, restart Blender.")
+    else:
+        print("Successfully installed dependencies. Reloading add-ons...")
+        bpy.ops.script.reload()
+    return None
+
+
+def _fail_installation(error: Exception, log: str = ""):
+    global _error, _error_report
+    if isinstance(error, installer.InstallError):
+        _error = str(error)
+    else:
+        _error = f"Could not install the dependencies: {error}"
+        log += "\n" + "".join(traceback.format_exception(error))
+    _error_report = build_error_report(f"{_error}\n\n{log}")
+    print(_error_report)
+    _redraw_installation()
+    bpy.ops.sollumz.install_dependencies_failed("INVOKE_DEFAULT")
+
+
+def _cancel_installation():
+    global _installation
+    if _installation:
+        _installation.download.cancel()
+        _installation = None
+        _redraw_installation()
+
+
+def _redraw_installation():
+    for window in bpy.context.window_manager.windows:
+        # The panel may be hidden, so the progress is in the status bar too.
+        window.workspace.status_text_set(_draw_installation_status_bar if _installation else None)
+        for area in window.screen.areas:
+            if area.type in {"VIEW_3D", "PREFERENCES"}:
+                area.tag_redraw()
+
+
+def _draw_installation_status_bar(header, context):
+    row = header.layout.row()
+    row.label(text="Sollumz")
+    subrow = row.row()
+    subrow.ui_units_x = 12
+    _draw_installation_progress(subrow)
+
+
+def _draw_installation_progress(layout: UILayout):
+    if not _installation:
+        return
+    download = _installation.download
+    row = layout.row(align=True)
+    row.progress(factor=download.factor, text=f"Downloading {download.label}" if download.label else "Starting")
+    row.operator("sollumz.install_dependencies_cancel", text="", icon="X")
+
 
 def register_minimal():
     """When missing required dependencies, only this will be registered instead of the whole add-on."""
@@ -325,26 +431,8 @@ def register_minimal():
             optional_dependencies_to_install = {
                 DEPENDENCIES_OPTIONAL[i].name for i, enabled in enumerate(self.optional_dependencies) if enabled
             }
-            state = dependencies_available_state()
-            should_restart = any(
-                (not dep.safe_to_reload and state[dep.name] == DependencyState.INSTALLED_OUTDATED)
-                for dep in DEPENDENCIES_OPTIONAL
-            )
-
-            if install_dependencies(
-                online_access_override=True, optional_dependencies_to_install=optional_dependencies_to_install
-            ):
-                global _needs_restart
-                _needs_restart = should_restart
-                if _needs_restart:
-                    self.report({"INFO"}, "Successfully installed dependencies. Please, restart Blender.")
-                else:
-                    self.report({"INFO"}, "Successfully installed dependencies. Reloading add-ons...")
-                    bpy.ops.script.reload()
-                return {"FINISHED"}
-            else:
-                self.report({"ERROR"}, "Failed to install dependencies.")
-                return {"CANCELLED"}
+            _start_installation(optional_dependencies_to_install)
+            return {"FINISHED"}
 
         def invoke(self, context: bpy.types.Context, event):
             if bpy.app.version >= (4, 1, 0):
@@ -416,7 +504,7 @@ def register_minimal():
                     _draw_wrapped_text(
                         context,
                         col,
-                        f"{dep} is not supported on this platform.",
+                        f"{dep.ui_label} is not supported on this platform.",
                         width=400,
                         width_percent=1.0,
                         dim=False,
@@ -443,6 +531,57 @@ def register_minimal():
                     context, main_col, OFFLINE_MSG, width=450, width_percent=1.0, dim=False, icon="ERROR", char_pixels=6
                 )
 
+    class SOLLUMZ_OT_install_dependencies_cancel(Operator):
+        bl_idname = "sollumz.install_dependencies_cancel"
+        bl_label = "Cancel"
+        bl_description = "Stop downloading the dependencies"
+
+        def execute(self, context):
+            _cancel_installation()
+            return {"FINISHED"}
+
+    class SOLLUMZ_OT_install_dependencies_failed(Operator):
+        bl_idname = "sollumz.install_dependencies_failed"
+        bl_label = "Sollumz: Failed to Install Dependencies"
+        bl_description = "Try to install the dependencies again"
+
+        def execute(self, context):
+            _start_installation(_installation_options)
+            return {"FINISHED"}
+
+        def invoke(self, context, event):
+            if bpy.app.version >= (4, 1, 0):
+                return context.window_manager.invoke_props_dialog(
+                    self, width=450, title=self.bl_label, confirm_text="Try Again"
+                )
+            else:
+                return context.window_manager.invoke_props_dialog(self, width=450)
+
+        def draw(self, context):
+            col = self.layout.column()
+            _draw_wrapped_text(context, col, _error, width=450, width_percent=1.0, dim=False, icon="ERROR")
+            col.separator()
+            _draw_wrapped_text(
+                context,
+                col,
+                "If this keeps happening, copy the report and include it when asking for help.",
+                width=450,
+                width_percent=1.0,
+                dim=False,
+            )
+            col.separator()
+            col.operator(SOLLUMZ_OT_install_dependencies_copy_report.bl_idname, icon="COPYDOWN")
+
+    class SOLLUMZ_OT_install_dependencies_copy_report(Operator):
+        bl_idname = "sollumz.install_dependencies_copy_report"
+        bl_label = "Copy Report"
+        bl_description = "Copy the details of the error to the clipboard"
+
+        def execute(self, context):
+            context.window_manager.clipboard = _error_report
+            self.report({"INFO"}, "Report copied to the clipboard.")
+            return {"FINISHED"}
+
     class SOLLUMZ_PT_deps_minimal(Panel):
         bl_label = "Missing Dependencies"
         bl_idname = "SOLLUMZ_PT_deps_minimal"
@@ -459,11 +598,15 @@ def register_minimal():
             layout = self.layout
             if _needs_restart:
                 layout.label(text="Dependencies upgraded. Restart Blender.")
+            elif _installation:
+                _draw_installation_progress(layout)
             else:
                 layout.operator(SOLLUMZ_OT_install_dependencies.bl_idname, text="Install Dependencies")
+                if _error:
+                    layout.operator(SOLLUMZ_OT_install_dependencies_copy_report.bl_idname, icon="COPYDOWN")
 
     class SollumzDepsMinimalAddonPreferences(AddonPreferences):
-        bl_idname = __package__
+        bl_idname = __package__.rpartition(".")[0]
 
         def draw(self, context):
             layout = self.layout
@@ -493,6 +636,8 @@ def register_minimal():
             row = layout.row()
             if _needs_restart:
                 row.label(text="Dependencies upgraded. Restart Blender.")
+            elif _installation:
+                _draw_installation_progress(row)
             else:
                 row.label(text="Missing dependencies", icon="ERROR")
                 row.operator(SOLLUMZ_OT_install_dependencies.bl_idname, text="Install")
@@ -525,6 +670,9 @@ def register_minimal():
         [
             SollumzDepsMinimalAddonPreferences,
             SOLLUMZ_OT_install_dependencies,
+            SOLLUMZ_OT_install_dependencies_cancel,
+            SOLLUMZ_OT_install_dependencies_failed,
+            SOLLUMZ_OT_install_dependencies_copy_report,
             SOLLUMZ_PT_deps_minimal,
         ]
     )
@@ -534,5 +682,6 @@ def register_minimal():
 
 
 def unregister_minimal():
+    _cancel_installation()
     for cls in reversed(_minimal_classes):
         bpy.utils.unregister_class(cls)
