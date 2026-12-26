@@ -7,7 +7,7 @@ from bpy.types import (
     Mesh,
     Object,
 )
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 
 class GrassBatchAttr(str, Enum):
@@ -84,7 +84,10 @@ def evaluated_grass_batch_instances_from_object(
     np.ndarray,  # Template Indices
     np.ndarray,  # Partition Indices
 ]:
-    """Caller must make sure all GrassBatchGen modifiers have preview disabled."""
+    """Positions and normals are returned in world space.
+
+    Caller must make sure all GrassBatchGen modifiers have preview disabled.
+    """
 
     obj_eval = obj.evaluated_get(depsgrah)
 
@@ -102,9 +105,29 @@ def evaluated_grass_batch_instances_from_object(
         template_indices = mesh_get_grass_batch_attribute_values(mesh_eval, GrassBatchAttr.TEMPLATE_INDEX)
         partition_indices = mesh_get_grass_batch_attribute_values(mesh_eval, GrassBatchAttr.PARTITION_INDEX)
 
+        # Identity is skipped so untouched imports round-trip bit-exactly
+        if obj.matrix_world != Matrix.Identity(4):
+            _transform_grass_instances(obj.matrix_world, positions, normal_scale)
+
         return positions, color_ao, normal_scale, template_indices, partition_indices
     finally:
         obj_eval.to_mesh_clear()
+
+
+def _transform_grass_instances(matrix: Matrix, positions: np.ndarray, normal_scale: np.ndarray):
+    """Transform instance positions and normals in place."""
+    mw = np.array(matrix, dtype=np.float32)
+    positions[:] = positions @ mw[:3, :3].T + mw[:3, 3]
+
+    # Only X and Y of the normal are stored, Z is the positive remainder
+    xy = normal_scale[:, :2]
+    normals = np.column_stack((xy, np.sqrt(np.maximum(0.0, 1.0 - np.square(xy).sum(axis=1)))))
+    # Row vectors times the inverse equal the inverse-transpose applied to each normal.
+    # inverted_safe because a zero scale must not abort the export
+    normals = normals @ np.array(matrix.to_3x3().inverted_safe(), dtype=np.float32)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    # pack_instances casts to uint8 without clipping
+    normal_scale[:, :2] = normals[:, :2].clip(-1.0, 1.0)
 
 
 MAX_GRASS_INSTANCES_PER_LIST = 1023

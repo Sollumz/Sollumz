@@ -91,7 +91,6 @@ class MapSessionIndex:
         self._ready: bool = False
         self._build_progress: int = 0
         self._build_total: int = 0
-        self._fingerprint: int = 0
         self._tick_registered: bool = False
 
     @property
@@ -142,29 +141,6 @@ class MapSessionIndex:
             total += sum(len(occ.extra_linked_objects) for occ in group.occluders)
         return total
 
-    def _structural_fingerprint(self) -> int:
-        """O(groups) hash of collection sizes. Changes only when items are added/removed."""
-        from .properties.map import get_maps
-
-        maps = get_maps()
-        if maps is None:
-            return 0
-        parts = []
-        for group in maps.groups:
-            parts.append(
-                (
-                    group.uuid,
-                    len(group.maps),
-                    len(group.entities),
-                    len(group.cargens),
-                    len(group.grass_batches),
-                    len(group.occluders),
-                    sum(len(occ.extra_linked_objects) for occ in group.occluders),
-                    len(group.lod_lights),
-                )
-            )
-        return hash((len(parts), *parts))
-
     def ensure_ready(self):
         """Finish the build synchronously.  Use only for operations that need definitive answers (export)."""
         if self._build_iter is None and not self._ready:
@@ -179,7 +155,6 @@ class MapSessionIndex:
             self._apply_build_entry(entry)
         self._build_iter = None
         self._ready = True
-        self._fingerprint = self._structural_fingerprint()
 
     def _iter_build(self):
         """Yield ``(group_uuid, index, item_uuid, session_uid, data_type)`` for every indexed item."""
@@ -228,7 +203,6 @@ class MapSessionIndex:
                 self._build_progress += count
                 self._build_iter = None
                 self._ready = True
-                self._fingerprint = self._structural_fingerprint()
                 self._tick_registered = False
                 tag_redraw(bpy.context, space_type="PROPERTIES", region_type="WINDOW")
                 return None
@@ -363,8 +337,7 @@ def find_cargen_by_collection(collection: Collection) -> "tuple[MapGroup, MapCar
 
 @bpy.app.handlers.persistent
 def _on_undo_redo(_scene):
-    if MAP_INDEX.is_ready and MAP_INDEX._structural_fingerprint() == MAP_INDEX._fingerprint:
-        return
+    # Always rebuild: undo can relink items without changing any collection size
     MAP_INDEX.invalidate_and_rebuild()
 
 

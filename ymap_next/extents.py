@@ -223,12 +223,14 @@ def calc_map_data_extents(
     lod_lights: Sequence[MapLodLights] = (),
     distant_lod_lights: Sequence[MapLodLights] = (),
     asset_info_cache: AssetInfoCache | None = None,
+    hierarchy: ObjectHierarchySnapshot | None = None,
 ) -> tuple[tuple[Vector, Vector], tuple[Vector, Vector]] | None:
     """Compute ``(entities_extents, streaming_extents)`` of a single map data container from the items assigned to it."""
     cache = asset_info_cache if asset_info_cache is not None else AssetInfoCache()
     acc = ExtentsAccumulator()
 
-    hierarchy = ObjectHierarchySnapshot.for_scene()
+    if hierarchy is None:
+        hierarchy = ObjectHierarchySnapshot.for_scene()
     for entity in entities:
         bb_min, bb_max, streaming_dist = entity_world_aabb(entity, map_group, cache, hierarchy)
         acc.add(bb_min, bb_max, streaming_dist)
@@ -316,6 +318,7 @@ def update_maps_extents(map_group: MapGroup, map_uuids: Iterable[bytes]) -> int:
     # Fetch the depsgraph after disabling grass previews so the evaluated meshes are up to date
     depsgraph = bpy.context.evaluated_depsgraph_get()
     asset_info_cache = AssetInfoCache()
+    hierarchy = ObjectHierarchySnapshot.for_scene()
 
     num_updated = 0
     for map_uuid in uuids:
@@ -334,6 +337,7 @@ def update_maps_extents(map_group: MapGroup, map_uuids: Iterable[bytes]) -> int:
             lod_lights=lls_by_map[map_uuid],
             distant_lod_lights=distant_lls_by_parent[map_uuid],
             asset_info_cache=asset_info_cache,
+            hierarchy=hierarchy,
         )
         if extents is None:
             continue

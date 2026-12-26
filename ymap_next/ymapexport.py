@@ -8,7 +8,7 @@ from bpy.types import (
     Object,
 )
 from bpy_extras.mesh_utils import mesh_linked_triangles
-from mathutils import Quaternion, Vector
+from mathutils import Matrix, Quaternion, Vector
 from szio.gta5 import (
     AssetMapData,
     Entity,
@@ -17,6 +17,7 @@ from szio.gta5 import (
     EntityMloInstance,
     EntityMloInstanceFlags,
     EntityPriorityLevel,
+    Extension,
     MapBlockDescription,
     MapBoxOccluder,
     MapCarGenerator,
@@ -44,7 +45,10 @@ from .. import logger
 from ..iecontext import ExportBundle, export_context
 from ..shared.game_assets.asset_info import AssetInfoCache
 from ..shared.math import is_z_only_rotation
+from ..shared.object_hierarchy import ObjectHierarchySnapshot
 from ..tools.blenderhelper import remove_number_suffix
+from ..ytyp.properties.extensions import ExtensionType
+from ..ytyp.ytypexport import create_extension
 from .extents import calc_map_data_extents
 from .grass import evaluated_grass_batch_instances_from_object, partition_grass_batch_instances
 from .grass.geonodes import disable_grass_batch_modifier_preview
@@ -65,6 +69,8 @@ from .properties.map import (
 
 
 def export_ymap(map_group: MapGroup) -> list[ExportBundle]:
+    # Items are exported from their objects' matrix_world, which is stale until the depsgraph is evaluated
+    bpy.context.view_layer.update()
     _ensure_auto_partitions_generated(map_group)
     return create_map_data_assets(map_group)
 
@@ -128,6 +134,9 @@ def _entity_log_display_name(entity: MapEntity) -> str:
 
 
 def create_map_data_assets(map_group: MapGroup) -> list[ExportBundle]:
+    # Auto partitioning may have run since export_ymap, and callers can also come here directly
+    bpy.context.view_layer.update()
+
     # Map data UUID -> parent map data UUID
     map_parent_uuids = {m.uuid: m.parent_uuid for m in map_group.maps}
     # Pre-compute which maps are parents (have children pointing to them)
@@ -192,26 +201,53 @@ def create_map_data_assets(map_group: MapGroup) -> list[ExportBundle]:
         else:
             occl_by_map[occl_map_uuid].append(occl)
 
-    # Pre-compute lod_lights export data. Each item produces both an IOMapLodLights (for the child map)
-    # and an IOMapDistantLodLights (for the parent map). The property items are also bucketed for the
-    # extents computation (list-valued, so multiple children contribute to a parent's extents).
+    # Pre-compute lod_lights export data. A container's items produce both an IOMapLodLights (for the child map)
+    # and an IOMapDistantLodLights (for the parent map). The exported items are also bucketed for the
+    # extents computation.
     lod_lights_by_child: dict[bytes, IOMapLodLights] = {}
     distant_lod_lights_by_parent: dict[bytes, IOMapDistantLodLights] = {}
     lls_by_map: dict[bytes, list[MapLodLights]] = defaultdict(list)
     distant_lls_by_parent: dict[bytes, list[MapLodLights]] = defaultdict(list)
     unassigned_ll: list[str] = []
+    valid_lls_by_child: dict[bytes, list[MapLodLights]] = defaultdict(list)
     for ll in map_group.lod_lights:
         ll_map_uuid = ll.map_data_uuid
         if ll_map_uuid not in map_parent_uuids:
             unassigned_ll.append(ll.name)
+        elif ll.linked_object is None or ll.linked_object.type != "MESH":
+            logger.warning(f"LOD lights '{ll.name}' has no linked mesh object, not exported")
         else:
-            lls_by_map[ll_map_uuid].append(ll)
-            lod_lights, distant_lod_lights = _export_lod_lights(ll)
-            lod_lights_by_child[ll_map_uuid] = lod_lights
-            child_map = map_group.find_map(ll_map_uuid)
-            if child_map is not None and child_map.parent_uuid:
-                distant_lls_by_parent[child_map.parent_uuid].append(ll)
-                distant_lod_lights_by_parent[child_map.parent_uuid] = distant_lod_lights
+            valid_lls_by_child[ll_map_uuid].append(ll)
+
+    # The game pairs a container's LOD lights 1:1 by index with its parent's distant LOD lights, and a distant
+    # block has a single category. So one category per container and one child container per parent.
+    child_by_parent: dict[bytes, bytes] = {}
+    for map_uuid, lls in valid_lls_by_child.items():
+        map_name = map_group.find_map(map_uuid).name
+        parent_uuid = map_parent_uuids[map_uuid]
+        has_parent = parent_uuid in map_parent_uuids
+        if has_parent and (first_child_uuid := child_by_parent.setdefault(parent_uuid, map_uuid)) != map_uuid:
+            logger.warning(
+                f"{map_name}: LOD lights not exported, the parent container already holds the distant LOD lights "
+                f"of {map_group.find_map(first_child_uuid).name}"
+            )
+            continue
+
+        category = lls[0].category
+        if skipped := [ll.name for ll in lls if ll.category != category]:
+            logger.warning(
+                f"{map_name}: only one LOD lights category per container, keeping {category}, "
+                f"not exported: {', '.join(skipped)}"
+            )
+            lls = [ll for ll in lls if ll.category == category]
+
+        lls_by_map[map_uuid] = lls
+        lod_lights_by_child[map_uuid], distant_lod_lights = _export_lod_lights(lls)
+        if has_parent:
+            distant_lls_by_parent[parent_uuid] = lls
+            distant_lod_lights_by_parent[parent_uuid] = distant_lod_lights
+        else:
+            logger.warning(f"{map_name}: no parent container, distant LOD lights cannot be exported")
 
     # Warn about items whose container reference is empty or does not resolve to an existing container: they are not
     # included in any exported .ymap
@@ -264,6 +300,7 @@ def create_map_data_assets(map_group: MapGroup) -> list[ExportBundle]:
 
     depsgraph = bpy.context.evaluated_depsgraph_get()
     asset_info_cache = AssetInfoCache()
+    hierarchy = ObjectHierarchySnapshot.for_scene()
 
     bundles = []
     for map_data in map_group.maps:
@@ -303,6 +340,7 @@ def create_map_data_assets(map_group: MapGroup) -> list[ExportBundle]:
                 lod_lights=lls_by_map[map_uuid],
                 distant_lod_lights=distant_lls_by_parent[map_uuid],
                 asset_info_cache=asset_info_cache,
+                hierarchy=hierarchy,
             )
             if extents is not None:
                 map_data.entities_extents, map_data.streaming_extents = extents
@@ -500,7 +538,7 @@ def _export_entity(
         ambient_occlusion_multiplier=e.ambient_occlusion_multiplier,
         artificial_ambient_occlusion=e.artificial_ambient_occlusion,
         tint_value=e.tint_value,
-        extensions=[],
+        extensions=_export_entity_extensions(e),
     )
 
     if e.is_mlo:
@@ -524,6 +562,34 @@ def _export_entity(
     return Entity(**common)
 
 
+def _export_entity_extensions(e: MapEntity) -> list[Extension]:
+    extensions = []
+    for ext in e.extensions:
+        # A light effect cannot be built without lights, skip it instead of aborting the export
+        if ext.extension_type == ExtensionType.LIGHT_EFFECT and ext.get_properties().linked_lights_object is None:
+            logger.warning(
+                f"Entity {_entity_log_display_name(e)}: light effect '{ext.name}' has no linked lights, not exported"
+            )
+            continue
+
+        extensions.append(create_extension(ext))
+
+    return extensions
+
+
+def _world_matrix(obj: Object, depsgraph: Depsgraph) -> Matrix:
+    """`obj.matrix_world`, rebuilt from the transforms for objects outside the depsgraph (e.g. in a hidden
+    collection), whose `matrix_world` is never computed after loading the file.
+    """
+    if obj.evaluated_get(depsgraph).is_evaluated:
+        return obj.matrix_world
+
+    if obj.parent is None:
+        return obj.matrix_basis
+
+    return _world_matrix(obj.parent, depsgraph) @ obj.matrix_parent_inverse @ obj.matrix_basis
+
+
 def _export_cargens(map_group: MapGroup, cargen: MapCarGen) -> dict[bytes, list[MapCarGenerator]]:
     """Exported car generator instances grouped by the container UUID each object is assigned to."""
     flags = MapCarGeneratorFlags(0)
@@ -532,20 +598,31 @@ def _export_cargens(map_group: MapGroup, cargen: MapCarGen) -> dict[bytes, list[
             flags |= flag
     creation_rule = MapCarGeneratorCreationRule[cargen.creation_rule]
 
+    depsgraph = bpy.context.evaluated_depsgraph_get()
     results = {}
     for map_uuid, objs in cargen.objects_by_map_data(map_group).items():
         exported = []
         for obj in objs:
-            angle = -obj.rotation_euler.z
-            width, length, _ = obj.dimensions
-            orient_x = math.sin(angle) * length
-            orient_y = math.cos(angle) * length
+            world = _world_matrix(obj, depsgraph)
+            # The column, unlike to_quaternion(), keeps the heading when the object is mirrored on X
+            forward = world.col[1].to_3d().normalized().to_2d()
+            if forward.length > 1e-4:
+                forward.normalize()
+            else:
+                angle = world.to_euler().z
+                forward = Vector((-math.sin(angle), math.cos(angle)))
+
+            # Not obj.dimensions, the size must include the parents' scale
+            local_size = Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])
+            scale = world.to_scale()
+            width = local_size.x * abs(scale.x)
+            length = local_size.y * abs(scale.y)
 
             exported.append(
                 MapCarGenerator(
-                    position=Vector(obj.location),
-                    orient_x=orient_x,
-                    orient_y=orient_y,
+                    position=world.translation.copy(),
+                    orient_x=forward.x * length,
+                    orient_y=forward.y * length,
                     perpendicular_length=width,
                     car_model=cargen.model,
                     flags=flags,
@@ -798,8 +875,8 @@ def _export_model_occluders(
     return models
 
 
-def _export_lod_lights(ll: MapLodLights) -> tuple[IOMapLodLights, IOMapDistantLodLights]:
-    obj = ll.linked_object
+def _read_lod_light_points(obj: Object) -> tuple[np.ndarray, ...]:
+    """World-space positions and per-light attributes of a LOD lights mesh object."""
     mesh = obj.data
     num_verts = len(mesh.vertices)
 
@@ -820,6 +897,27 @@ def _export_lod_lights(ll: MapLodLights) -> tuple[IOMapLodLights, IOMapDistantLo
     cone_inner = mesh_get_lod_light_attribute_values(mesh, LodLightAttr.CONE_INNER_ANGLE).astype(np.uint8)
     cone_outer = mesh_get_lod_light_attribute_values(mesh, LodLightAttr.CONE_OUTER_ANGLE).astype(np.uint8)
     corona_intensity = mesh_get_lod_light_attribute_values(mesh, LodLightAttr.CORONA_INTENSITY).astype(np.uint8)
+
+    # Identity is skipped so untouched imports round-trip bit-exactly
+    if obj.matrix_world != Matrix.Identity(4):
+        mw = np.array(obj.matrix_world, dtype=np.float32)
+        positions = positions @ mw[:3, :3].T + mw[:3, 3]
+        # Rotation only. Unlike to_quaternion(), normalizing the axes preserves mirroring
+        rotation = np.array(obj.matrix_world.to_3x3().normalized(), dtype=np.float32)
+        direction = direction @ rotation.T
+
+    return (
+        positions, rgbi, direction, falloff, falloff_exp, flags, hash, cone_inner, cone_outer, corona_intensity
+    )
+
+
+def _export_lod_lights(lls: list[MapLodLights]) -> tuple[IOMapLodLights, IOMapDistantLodLights]:
+    """Merge the LOD lights sets of one container. All sets must have the same category."""
+    sets = [_read_lod_light_points(ll.linked_object) for ll in lls]
+    positions, rgbi, direction, falloff, falloff_exp, flags, hash, cone_inner, cone_outer, corona_intensity = (
+        np.concatenate(arrays) for arrays in zip(*sets)
+    )
+    num_verts = len(positions)
 
     # Sort by streetlight status (bit 24 of flags, streetlights first) then by hash ascending
     is_streetlight = (flags >> 24) & 1
@@ -856,7 +954,7 @@ def _export_lod_lights(ll: MapLodLights) -> tuple[IOMapLodLights, IOMapDistantLo
         IOMapDistantLodLights(
             lights=distant_lod_lights,
             num_street_lights=num_street_lights,
-            category=MapLodLightCategory[ll.category],
+            category=MapLodLightCategory[lls[0].category],
         ),
     )
 
