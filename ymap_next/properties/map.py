@@ -248,6 +248,8 @@ class MapData(PropertyGroup):
                     break
             else:
                 self.parent_uuid = b""
+            # The user picked a new parent, so the imported one must not come back on export
+            self.orig_parent_name = ""
 
             group.refresh_ui()
 
@@ -809,8 +811,16 @@ class MapCarGen(MapMultiItemMixin, PropertyGroup):
         "body_color_remap",
     )
 
+    def _on_linked_collection_update(self, _context):
+        from ..map_index import MAP_INDEX, CacheObjectData
+
+        # Register directly instead of rebuilding the index: the importer assigns this in a loop, and wiping the entity
+        # cache there would make its later lookups quadratic
+        if (coll := self.linked_collection) is not None:
+            MAP_INDEX.store_id(coll, CacheObjectData(self.map_group_uuid, CacheObjectData.CARGEN, self.uuid))
+
     name: StringProperty(name="Name")
-    linked_collection: PointerProperty(type=Collection, name="Linked Collection")
+    linked_collection: PointerProperty(type=Collection, name="Linked Collection", update=_on_linked_collection_update)
     model: StringProperty(name="Model", description="Use a specific vehicle model.")
     model_set: StringProperty(
         name="Model Set",
@@ -1027,9 +1037,10 @@ class MapEntity(MapItemMixin, PropertyGroup, ExtensionsContainer):
         # the exported indices that non-imported .ymap files reference.
         return not (group.is_map_locked(self.map_data_uuid) or group.is_map_locked(new_map_data_uuid))
 
-    def is_filtered(self) -> bool:
+    def is_filtered(self, flt=None) -> bool:
         """Returns true if this entity should be shown on the UI list; false, otherwise."""
-        flt = bpy.context.scene.sz_map_entity_filter
+        if flt is None:
+            flt = bpy.context.scene.sz_map_entity_filter
         match flt.filter_type:
             case "lod_level":
                 return self.lod_level == flt.lod_level
