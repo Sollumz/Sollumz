@@ -931,24 +931,15 @@ class SOLLUMZ_PT_MATERIAL_MERGE_PANEL(bpy.types.Panel):
         col.prop(settings, "bake_type")
         col.prop(settings, "uv_margin")
         col.prop(settings, "samples")
+        col.prop(settings, "ignore_alpha")
+        col.prop(settings, "create_new_mesh")
 
         row = box.row(align=True)
         row.scale_y = 1.3
         row.operator(lod_ops.SOLLUMZ_OT_material_merge_bake.bl_idname, icon="RENDER_STILL")
 
         obj = context.active_object
-        if obj is not None and obj.type == "MESH":
-            mat_count = len(obj.data.materials)
-            col = box.column(align=True)
-            for left_side, right_side in (("Object", obj.name), ("Materials", f"{mat_count}")):
-                split = col.split(factor=0.4)
-                row = split.row()
-                row.alignment = "RIGHT"
-                row.label(text=left_side)
-                row = split.row()
-                row.alignment = "LEFT"
-                row.label(text=right_side)
-        else:
+        if obj is None or obj.type != "MESH":
             box.label(text="Select a mesh object", icon="ERROR")
 
 
