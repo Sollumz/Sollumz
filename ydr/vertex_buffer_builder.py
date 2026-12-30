@@ -314,12 +314,14 @@ class VertexBufferBuilder:
                     continue
                 if bone_index == VGROUP_CLOTH_ID:
                     has_cloth = True
-                    break
+                    continue
                 valid_groups.append((ge.weight, bone_index))
 
             if has_cloth:
                 cloth_bind_verts.append(vi)
-                continue
+                if self._char_cloth:
+                    continue
+                # Without a character cloth there is nothing to bind to, so keep the bone weights of this vertex
 
             if not valid_groups:
                 ungrouped_verts += 1
@@ -357,7 +359,8 @@ class VertexBufferBuilder:
         if cloth_bind_verts and not self._char_cloth:
             logger.warning(
                 f"Mesh '{self.mesh.name}' has {len(cloth_bind_verts)} vertices weighted to {CLOTH_CHAR_VERTEX_GROUP_NAME} "
-                f"vertex group but this is not a character cloth! These vertices will not be weighted correctly in-game. "
+                f"vertex group but there is no character cloth to bind them to! The {CLOTH_CHAR_VERTEX_GROUP_NAME} "
+                "vertex group will be ignored and only the bone weights will be exported. "
                 f"Remove {CLOTH_CHAR_VERTEX_GROUP_NAME} vertex group if making a character cloth is not intended."
             )
         elif cloth_bind_verts and self._char_cloth:
@@ -403,7 +406,8 @@ class VertexBufferBuilder:
                 n = cloth_bind_tris_mat_not_ped_cloth_mask.sum()
                 logger.error(
                     f"Mesh '{self.mesh.name}' has {n} face(s) weighted to CLOTH vertex group but using non-cloth "
-                    "material. These faces will not be skinned correctly in-game, a ped cloth material is required."
+                    "material. These faces will not be skinned correctly in-game, a ped cloth material is required. "
+                    "Remove their vertices from the CLOTH vertex group if they are not part of the character cloth."
                 )
 
                 diag_materials = []
@@ -436,7 +440,11 @@ class VertexBufferBuilder:
             if cloth_bind_errors:
                 n = len(cloth_bind_errors)
                 logger.error(
-                    f"Failed to bind {n} {'vertex' if n == 1 else 'vertices'} from mesh '{self.mesh.name}' to cloth mesh."
+                    f"Failed to bind {n} {'vertex' if n == 1 else 'vertices'} from mesh '{self.mesh.name}' to cloth "
+                    f"mesh '{cloth_export_context().diagnostics.cloth_obj_name}'. All vertices weighted to "
+                    f"{CLOTH_CHAR_VERTEX_GROUP_NAME} vertex group must be next to the surface of the cloth mesh. "
+                    f"Remove them from the {CLOTH_CHAR_VERTEX_GROUP_NAME} vertex group if they are not part of the "
+                    "character cloth."
                 )
                 cloth_export_context().diagnostics.mesh_binding_errors = cloth_bind_errors
 
