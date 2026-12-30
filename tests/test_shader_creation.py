@@ -5,11 +5,11 @@ import random
 from .test_fixtures import BLENDER_LANGUAGES, SOLLUMZ_SHADERS, SOLLUMZ_COLLISION_MATERIALS
 from szio.gta5.shader import ShaderManager
 from ..ydr.gta5.shader_materials import create_shader, _specular_params
-from ..ydr.operators.materials import MaterialConverter
+from ..ydr.operators.materials import MaterialConversionError, MaterialConverter
 from ..ybn.collision_materials import create_collision_material_from_index
 from ..ynv.ynvimport import get_material as ynv_get_material
 from ..ymap_next.ymapimport import _get_occluder_material
-from ..sollumz_properties import SollumType
+from ..sollumz_properties import MaterialType, SollumType
 from ..tools.blenderhelper import find_bsdf_and_material_output, material_from_image
 
 
@@ -73,6 +73,77 @@ def test_convert_shader_to_shader(src_shader, dst_shader, plane_object):
     assert mat is not None
     assert src_mat != mat
     assert plane_object.data.materials[0] == mat
+
+
+def _material_linked_to_node(name, input_name, node_type):
+    """Creates a non-Sollumz material with a node connected to an input of its Principled BSDF."""
+    mat = bpy.data.materials.new(name)
+    if bpy.app.version < (5, 0, 0):
+        mat.use_nodes = True
+    bsdf, _ = find_bsdf_and_material_output(mat)
+    if node_type is not None:
+        node = mat.node_tree.nodes.new(node_type)
+        mat.node_tree.links.new(node.outputs[0], bsdf.inputs[input_name])
+    return mat
+
+
+def _select_only(obj):
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+
+
+@pytest.mark.parametrize("operator", ["convertallmaterialstoselected", "autoconvertmaterials"])
+def test_ops_convert_all_materials_skips_unsupported_materials(operator, plane_object):
+    unsupported_mat = _material_linked_to_node("unsupported", "Base Color", "ShaderNodeTexNoise")
+    supported_mat = _material_linked_to_node("supported", "Base Color", "ShaderNodeTexImage")
+    plane_object.data.materials.append(unsupported_mat)
+    plane_object.data.materials.append(None)  # empty slot
+    plane_object.data.materials.append(supported_mat)
+    num_materials = len(bpy.data.materials)
+    _select_only(plane_object)
+
+    assert getattr(bpy.ops.sollumz, operator)() == {"FINISHED"}
+
+    # The unsupported material does not stop the conversion of the others
+    materials = plane_object.data.materials
+    assert materials[0] == unsupported_mat
+    assert materials[1] is None
+    assert materials[2] != supported_mat
+    assert materials[2].sollum_type == MaterialType.SHADER
+    # ...and it does not leave an unused shader material behind
+    assert len(bpy.data.materials) == num_materials + 1
+
+
+@pytest.mark.parametrize("input_name,node_type", [
+    ("Base Color", "ShaderNodeTexNoise"),
+    ("Specular IOR Level", "ShaderNodeValue"),
+    ("Normal", "ShaderNodeBump"),
+])
+def test_auto_convert_unsupported_material(input_name, node_type, plane_object):
+    mat = _material_linked_to_node("unsupported", input_name, node_type)
+    plane_object.data.materials.append(mat)
+
+    with pytest.raises(MaterialConversionError, match=mat.node_tree.nodes[-1].name):
+        MaterialConverter(plane_object, mat).auto_convert()
+
+    assert plane_object.data.materials[0] == mat
+
+
+@pytest.mark.parametrize("input_name,node_type", [
+    ("Base Color", None),
+    ("Specular IOR Level", "ShaderNodeValue"),
+    ("Normal", "ShaderNodeBump"),
+])
+def test_convert_material_without_image_textures(input_name, node_type, plane_object):
+    src_mat = _material_linked_to_node("no_images", input_name, node_type)
+    plane_object.data.materials.append(src_mat)
+
+    mat = MaterialConverter(plane_object, src_mat).convert("normal_spec.sps")
+
+    assert plane_object.data.materials[0] == mat
+    for sampler in ("DiffuseSampler", "SpecSampler", "BumpSampler"):
+        assert mat.node_tree.nodes[sampler].image is None
 
 
 @pytest.mark.parametrize("shader", ["ped_palette.sps", "weapon_normal_spec_cutout_palette.sps"])

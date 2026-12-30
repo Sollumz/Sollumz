@@ -33,6 +33,10 @@ from ..gta5.shader_materials import (
 from ..gta5.presets.shader import shader_preset_apply_dict, shader_preset_capture_dict
 
 
+class MaterialConversionError(Exception):
+    """The node setup of the material is not supported. The message is shown to the user."""
+
+
 class MaterialConverter:
     def __init__(self, obj: bpy.types.Object, material: Material) -> None:
         self.obj = obj
@@ -99,22 +103,29 @@ class MaterialConverter:
         normal_input = self.bsdf.inputs["Normal"]
         if len(normal_input.links) > 0:
             normal_map_node = normal_input.links[0].from_node
-            normal_map_input = normal_map_node.inputs["Color"]
+            normal_map_input = normal_map_node.inputs.get("Color", None)
+            if normal_map_input is None:
+                # Not a normal map, e.g. a bump node
+                return normal_map_node
             if len(normal_map_input.links) > 0:
                 return normal_map_input.links[0].from_node
 
         return None
 
     def _get_nodes(self):
-        self.bsdf, _ = find_bsdf_and_material_output(self.material)
+        if self.material.node_tree is not None:
+            self.bsdf, _ = find_bsdf_and_material_output(self.material)
 
         if self.bsdf is None:
-            raise Exception("Failed to convert material: Node tree must contain a Princpled BSDF node.")
+            raise MaterialConversionError("Node tree must contain a Principled BSDF node.")
 
         self.diffuse_node = self._get_diffuse_node()
 
         if self.diffuse_node is not None and not isinstance(self.diffuse_node, bpy.types.ShaderNodeTexImage):
-            raise Exception("Failed to convert material: Base color node is not an image node.")
+            raise MaterialConversionError(
+                "Base Color must be connected to an Image Texture node or not connected at all, "
+                f"but it is connected to '{self.diffuse_node.name}'."
+            )
 
         self.specular_node = self._get_specular_node()
         self.normal_node = self._get_normal_node()
@@ -130,7 +141,7 @@ class MaterialConverter:
             new_node: bpy.types.ShaderNodeTexImage = try_get_node(
                 self.new_material.node_tree, name)
 
-            if node is None or new_node is None:
+            if not isinstance(node, bpy.types.ShaderNodeTexImage) or new_node is None:
                 continue
 
             new_node.image = node.image
@@ -159,10 +170,16 @@ class MaterialConverter:
         has_normal_node = self.normal_node is not None
 
         if has_specular_node and not isinstance(self.specular_node, bpy.types.ShaderNodeTexImage):
-            raise Exception("Failed to convert material: Specular node is not an image node.")
+            raise MaterialConversionError(
+                "Specular IOR Level must be connected to an Image Texture node or not connected at all, "
+                f"but it is connected to '{self.specular_node.name}'."
+            )
 
         if has_normal_node and not isinstance(self.normal_node, bpy.types.ShaderNodeTexImage):
-            raise Exception("Failed to convert material: Normal map color input is not an image node.")
+            raise MaterialConversionError(
+                "Normal must be connected to an Image Texture node through a Normal Map node or not connected at all, "
+                f"but it is connected to '{self.normal_node.name}'."
+            )
 
         if has_normal_node and has_specular_node:
             return "normal_spec.sps"
@@ -175,12 +192,16 @@ class MaterialConverter:
 
     def convert(self, shader_name: str) -> bpy.types.Material:
         """Convert the material to a Sollumz material of the provided shader name."""
+        is_shader = self.material.sollum_type == MaterialType.SHADER
+        if not is_shader:
+            # Before creating the new material, so it is not left behind if this material cannot be converted
+            self._get_nodes()
+
         self._create_new_material(shader_name)
 
-        if self.material.sollum_type == MaterialType.SHADER:
+        if is_shader:
             self.convert_shader_to_shader(shader_name)
         else:
-            self._get_nodes()
             self._set_new_node_images()
 
         self._replace_material()
@@ -224,7 +245,14 @@ class MaterialConverterHelper:
             materials = self.get_materials(obj)
 
             for material in materials:
-                new_material = self.convert_material(obj, material)
+                if material is None:  # empty material slot
+                    continue
+
+                try:
+                    new_material = self.convert_material(obj, material)
+                except MaterialConversionError as e:
+                    self.report({"WARNING"}, f"Failed to convert material '{material.name}' of '{obj.name}': {e}")
+                    continue
 
                 if new_material is None:
                     continue
@@ -272,10 +300,10 @@ class SOLLUMZ_OT_convert_active_material_to_selected(bpy.types.Operator):
         mat = aobj.active_material
 
         shader_name = shadermats[context.window_manager.sz_shader_material_index].value
-        new_material = MaterialConverter(aobj, mat).convert(shader_name)
-
-        if new_material is None:
-            self.report({"ERROR"}, f"Failed to convert material '{mat.name}'!")
+        try:
+            new_material = MaterialConverter(aobj, mat).convert(shader_name)
+        except MaterialConversionError as e:
+            self.report({"ERROR"}, f"Failed to convert material '{mat.name}': {e}")
             return {"CANCELLED"}
 
         self.report({"INFO"}, f"Successfully converted material '{new_material.name}' to {shader_name}")
@@ -311,10 +339,10 @@ class SOLLUMZ_OT_auto_convert_current_material(bpy.types.Operator):
         aobj = context.active_object
         mat = aobj.active_material
 
-        new_material = MaterialConverter(aobj, mat).auto_convert()
-
-        if new_material is None:
-            self.report({"ERROR"}, f"Failed to auto-convert material '{mat.name}'!")
+        try:
+            new_material = MaterialConverter(aobj, mat).auto_convert()
+        except MaterialConversionError as e:
+            self.report({"ERROR"}, f"Failed to auto-convert material '{mat.name}': {e}")
             return {"CANCELLED"}
 
         self.report({"INFO"}, f"Successfully auto-converted material '{new_material.name}'")
