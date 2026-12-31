@@ -1,3 +1,4 @@
+import bpy
 from bpy.types import (
     Menu,
     Panel,
@@ -327,9 +328,14 @@ def map_entities_filter_items(
         name_prop="archetype_name",
     )
 
+    # Runs on every redraw, skip the per-entity checks when they cannot filter anything out
+    flt = get_map_entity_filter(bpy.context)
+    if flt.filter_type == "all":
+        return filter_flags, filter_order
+
     # After the initial name filtering, remove all entities that are filtered out
     for i, entity in enumerate(entities):
-        if not entity.is_filtered():
+        if not entity.is_filtered(flt):
             if not filter_flags:
                 # Empty list is equivalent to all items visible
                 filter_flags = [_BITFLAG_FILTER_ITEM] * len(entities)

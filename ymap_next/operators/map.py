@@ -679,14 +679,20 @@ class SOLLUMZ_OT_map_add_obj_as_entity(Operator):
 
         first_new_entity_index = len(group.entities)
 
+        # Store names, not entities: new_entity() may reallocate the collection and invalidate references
+        archetype_name_by_obj = {}
+        for entity in group.entities:
+            if entity.linked_object is not None:
+                archetype_name_by_obj.setdefault(entity.linked_object, entity.archetype_name)
+
         cache = AssetInfoCache()
         for obj in context.selected_objects:
-            existing_entity = self._get_entity_using_obj(obj, group)
+            existing_archetype_name = archetype_name_by_obj.get(obj)
 
-            if existing_entity is not None:
+            if existing_archetype_name is not None:
                 self.report(
                     {"INFO"},
-                    f"Object '{obj.name}' already linked to entity '{existing_entity.archetype_name}'! Skipping...",
+                    f"Object '{obj.name}' already linked to entity '{existing_archetype_name}'! Skipping...",
                 )
                 continue
 
@@ -717,12 +723,6 @@ class SOLLUMZ_OT_map_add_obj_as_entity(Operator):
             group.entities.select(last_new_entity_index, SelectMode.EXTEND)
 
         return {"FINISHED"}
-
-    def _get_entity_using_obj(self, obj, group):
-        for entity in group.entities:
-            if entity.linked_object == obj:
-                return entity
-        return None
 
 
 class SOLLUMZ_OT_map_mlo_instance_calc_num_exit_portals(Operator):

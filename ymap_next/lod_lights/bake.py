@@ -238,7 +238,7 @@ class LodLights:
         mesh.from_pydata(self.position, [], [])
 
         mesh_attr = mesh_add_lod_light_attribute(mesh, LodLightAttr.RGBI)
-        mesh_attr.data.foreach_set("color_srgb", self.rgbi.ravel())
+        mesh_attr.data.foreach_set("color_srgb", packed_rgbi.ravel())
 
         mesh_attr = mesh_add_lod_light_attribute(mesh, LodLightAttr.DIRECTION)
         mesh_attr.data.foreach_set("vector", self.direction.ravel())

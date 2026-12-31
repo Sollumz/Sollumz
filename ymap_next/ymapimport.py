@@ -149,7 +149,9 @@ class LodHierarchy:
             yield from self.iter_map_children_recursive(child)
 
     def add_map(self, map_asset: AssetMapData, name: str) -> MapKey:
-        assert name not in self.map_by_name
+        if (existing_key := self.map_by_name.get(name, None)) is not None:
+            logger.warning(f"Map '{name}' was selected more than once, only the first one is imported.")
+            return existing_key
 
         map_idx = len(self.maps)
         map_key = MapKey(map_idx)
@@ -161,20 +163,17 @@ class LodHierarchy:
         self.children_maps_by_map.append([])
         self.parent_map_by_map.append(None)
 
-        if MapContentFlags.HAS_OCCLUDERS in map_asset.content_flags:
-            self.occluder_maps.append(map_key)
-        else:
-            parent_name = map_asset.parent_name
-            if MapContentFlags.HAS_INSTANCED_DATA in map_asset.content_flags:
-                # grass maps are not actually part of the LOD hierarchy so they don't really have parent but its name
-                # contains the map they "belong" to, not the actual grass map filename (at least on vanilla maps)
-                if map_asset.name != name:
-                    parent_name = map_asset.name
+        parent_name = map_asset.parent_name
+        if MapContentFlags.HAS_INSTANCED_DATA in map_asset.content_flags:
+            # grass maps are not actually part of the LOD hierarchy so they don't really have parent but its name
+            # contains the map they "belong" to, not the actual grass map filename (at least on vanilla maps)
+            if map_asset.name != name:
+                parent_name = map_asset.name
 
-            if parent_name:
-                self._maps_to_link.append((map_key, parent_name))
-            else:
-                self.root_maps.append(map_key)
+        if parent_name:
+            self._maps_to_link.append((map_key, parent_name))
+        else:
+            self.root_maps.append(map_key)
 
         for entity_idx, entity in enumerate(self.entities_by_map[map_idx]):
             entity_key = EntityKey(map_key, entity_idx)
@@ -192,7 +191,33 @@ class LodHierarchy:
         # of which _link_entities() and get_map_children_recursive() rely on.
         ok_maps = self._link_maps()
         ok_entities = self._link_entities()
+        self._separate_occluder_maps()
         return ok_maps and ok_entities
+
+    def _has_only_occluders(self, key: MapKey) -> bool:
+        m = self.get_map(key)
+        return not (
+            m.entities
+            or m.car_generators
+            or m.timecycle_modifiers
+            or m.grass_instance_lists
+            or m.lod_lights
+            or m.distant_lod_lights
+        )
+
+    def _separate_occluder_maps(self):
+        """Move the occluder maps that are not part of any hierarchy out of the root maps."""
+        for key in self.root_maps:
+            m = self.get_map(key)
+            if (
+                MapContentFlags.HAS_OCCLUDERS in m.content_flags
+                and MapFlags.IS_PARENT not in m.flags
+                and not self.get_map_children(key)
+                and self._has_only_occluders(key)
+            ):
+                self.occluder_maps.append(key)
+
+        self.root_maps = [key for key in self.root_maps if key not in self.occluder_maps]
 
     def _link_maps(self) -> bool:
         if not self._maps_to_link:
@@ -212,8 +237,10 @@ class LodHierarchy:
                 # silently dropped), and mark it incomplete so its LOD hierarchy values are
                 # preserved as-is on export.
                 self.root_maps.append(map_key)
-                self.incomplete_maps.add(map_key)
-                success = False
+                # Occluders don't take part in the LOD hierarchy, so there is nothing to preserve for them
+                if not (MapContentFlags.HAS_OCCLUDERS in map.content_flags and self._has_only_occluders(map_key)):
+                    self.incomplete_maps.add(map_key)
+                    success = False
                 continue
 
             self.children_maps_by_map[parent_map_key.map_index].append(map_key)
@@ -422,26 +449,15 @@ def import_ymap_group(maps: Sequence[tuple[AssetMapData, str]]):
             # partial in-blend hierarchy data. Other containers in the group remain editable.
             incomplete_map = map_key in lod_hierarchy.incomplete_maps
             map_data.incomplete_lod_hierarchy_lock = incomplete_map
-            # Preserve the original map header <parent> string so a map whose parent .ymap was not
-            # imported can re-emit it on export (parent_uuid stays empty in that case).
-            map_data.orig_parent_name = m.parent_name
             parent_map_key = lod_hierarchy.get_map_parent(map_key)
             parent_map_data_uuid = map_data_ids.get(parent_map_key, None) if parent_map_key else None
             if parent_map_data_uuid:
                 map_data.parent_uuid = parent_map_data_uuid
-            map_data.streaming_extents = m.streaming_extents
-            map_data.entities_extents = m.entities_extents
-            # Keep the original extents on re-export instead of recalculating them
-            map_data.extents_manual = True
-
-            if m.description is not None and MapContentFlags.HAS_BLOCK_DESCRIPTION in m.content_flags:
-                map_data.desc_enabled = True
-                map_data.desc_name = m.description.name
-                map_data.desc_exported_by = m.description.exported_by
-                map_data.desc_owner = m.description.owner
-                map_data.desc_time = m.description.time
-                map_data.desc_version = str(m.description.version)
-                map_data.desc_flags = str(m.description.flags)
+            else:
+                # Preserve the original map header <parent> string so a map whose parent .ymap was not
+                # imported can re-emit it on export (parent_uuid stays empty in that case).
+                map_data.orig_parent_name = m.parent_name
+            _set_map_data_header(map_data, m)
 
             is_critical = MapContentFlags.HAS_ENTITIES_CRITICAL in m.content_flags
             for entity_idx, entity in enumerate(lod_hierarchy.get_map_entities(map_key)):
@@ -472,14 +488,16 @@ def import_ymap_group(maps: Sequence[tuple[AssetMapData, str]]):
             if grass_instance_lists := m.grass_instance_lists:
                 _create_map_grass_batch(map_group, map_data, grass_instance_lists)
 
+            if m.box_occluders or m.model_occluders:
+                _create_map_occluder(map_group, map_data, m.box_occluders, m.model_occluders)
+
             if lod_lights := m.lod_lights:
                 # TODO(ymap): include these checks in LodHierarchy
-                assert parent_map_key is not None, "LodLights without parent DistantLodLights"
-                parent = lod_hierarchy.get_map(parent_map_key)
-                distant_lod_lights = parent.distant_lod_lights
-                assert distant_lod_lights is not None, "LodLights without parent DistantLodLights"
-
-                _create_map_lod_lights(map_group, map_data, lod_lights, distant_lod_lights)
+                parent = lod_hierarchy.get_map(parent_map_key) if parent_map_key else None
+                if parent is None or parent.distant_lod_lights is None:
+                    logger.warning(f"Map '{name}' has LOD lights without parent distant LOD lights, they were skipped.")
+                else:
+                    _create_map_lod_lights(map_group, map_data, lod_lights, parent.distant_lod_lights)
 
         if entities_to_parent:
             for entity_key, parent_entity_key in entities_to_parent:
@@ -497,17 +515,16 @@ def import_ymap_group(maps: Sequence[tuple[AssetMapData, str]]):
         # lod_hierarchy.hierarchy_to_text(root_map_key, map_group.name, map_group.uuid, entities_ids)
         # lod_hierarchy.hierarchy_to_db(root_map_key, map_group.name, map_group.uuid, entities_ids)
 
-    # TODO(ymap): combine occluder maps with main hierarchy if possible
     for occl_map_key in lod_hierarchy.occluder_maps:
         occl_map = lod_hierarchy.get_map(occl_map_key)
         map_group = get_maps(create_if_missing=True).new_group()
         map_group.name = occl_map.name
+        map_group.scripted = MapFlags.SCRIPTED in occl_map.flags
         map_data = map_group.new_map()
         map_data.name = occl_map.name
-        map_data.streaming_extents = occl_map.streaming_extents
-        map_data.entities_extents = occl_map.entities_extents
-        # Keep the original extents on re-export instead of recalculating them
-        map_data.extents_manual = True
+        # The parent of a map in this path is never imported
+        map_data.orig_parent_name = occl_map.parent_name
+        _set_map_data_header(map_data, occl_map)
         box_occluders = occl_map.box_occluders
         model_occluders = occl_map.model_occluders
         if box_occluders or model_occluders:
@@ -525,6 +542,22 @@ def import_ymap_group(maps: Sequence[tuple[AssetMapData, str]]):
     from .map_index import MAP_INDEX
 
     MAP_INDEX.invalidate_and_rebuild()
+
+
+def _set_map_data_header(map_data: MapData, m: AssetMapData):
+    map_data.streaming_extents = m.streaming_extents
+    map_data.entities_extents = m.entities_extents
+    # Keep the original extents on re-export instead of recalculating them
+    map_data.extents_manual = True
+
+    if m.description is not None and MapContentFlags.HAS_BLOCK_DESCRIPTION in m.content_flags:
+        map_data.desc_enabled = True
+        map_data.desc_name = m.description.name
+        map_data.desc_exported_by = m.description.exported_by
+        map_data.desc_owner = m.description.owner
+        map_data.desc_time = m.description.time
+        map_data.desc_version = str(m.description.version)
+        map_data.desc_flags = str(m.description.flags)
 
 
 def _create_map_entity(map_group: MapGroup, map_data: MapData, entity: Entity, is_critical: bool) -> MapEntity:
@@ -874,7 +907,12 @@ def _create_map_occluder(
 def _create_map_lod_lights(
     map_group: MapGroup, map_data: MapData, lod_lights: MapLodLights, distant_lod_lights: MapDistantLodLights
 ):
-    assert len(lod_lights.lights) == len(distant_lod_lights.lights)
+    if len(lod_lights.lights) != len(distant_lod_lights.lights):
+        logger.warning(
+            f"Map '{map_data.name}' has {len(lod_lights.lights)} LOD lights but its parent has "
+            f"{len(distant_lod_lights.lights)} distant LOD lights, they were skipped."
+        )
+        return
 
     ll = map_group.new_lod_lights()
     ll.map_data_uuid = map_data.uuid

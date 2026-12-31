@@ -12,7 +12,7 @@ from bpy.app.handlers import persistent
 SOLLUMZ_INTERNAL_VERSION_MISSING = -1
 """Represents a .blend file not yet saved or saved before versioning system."""
 
-SOLLUMZ_INTERNAL_VERSION = 11
+SOLLUMZ_INTERNAL_VERSION = 12
 """Current internal version for Sollumz data stored in .blend files. Independent
 of release versions.
 
@@ -40,6 +40,8 @@ Version History:
   - 9: fixed Spawn Point extension (required_map -> required_imap, start/end float -> int)
   - 10: MLO entity ambient_occlusion_multiplier/artificial_ambient_occlusion/tint_value float -> int
   - 11: fragment is_veh_window/window_mat replaced with shattermap_mode enum
+ == v2.9.0 ==
+  - 12: set the missing "map_group_uuid" of map datas created by auto-partitioning.
   - <next>: <describe changes>
 """
 
@@ -81,12 +83,13 @@ def do_versions(data: bpy.types.BlendData):
 
     log(f"Upgrading Sollumz data from version {data_version} to version {SOLLUMZ_INTERNAL_VERSION}")
 
-    from . import versioning_230, versioning_240, versioning_250, versioning_260, versioning_280
+    from . import versioning_230, versioning_240, versioning_250, versioning_260, versioning_280, versioning_290
     versioning_230.do_versions(data_version, data)
     versioning_240.do_versions(data_version, data)
     versioning_250.do_versions(data_version, data)
     versioning_260.do_versions(data_version, data)
     versioning_280.do_versions(data_version, data)
+    versioning_290.do_versions(data_version, data)
 
 
 def register():

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from uuid import uuid4
 
 import numpy as np
 from bpy.types import Object
@@ -92,7 +91,7 @@ def _get_cargen_position(cargen: MapCarGen) -> Vector:
     if coll is not None and coll.objects:
         total = Vector((0, 0, 0))
         for obj in coll.objects:
-            total += Vector(obj.location)
+            total += obj.matrix_world.translation
         return total / len(coll.objects)
     return Vector((0, 0, 0))
 
@@ -108,8 +107,10 @@ def _collect_items_in_auto_scope(map_group: MapGroup, auto_map_data: MapData):
     cargens = [c for c in map_group.cargens if c.map_data_uuid in scope_uuids]
     tcms = [t for t in map_group.timecycle_modifiers if t.map_data_uuid in scope_uuids]
     grass = [g for g in map_group.grass_batches if g.map_data_uuid in scope_uuids]
+    occluders = [o for o in map_group.occluders if o.map_data_uuid in scope_uuids]
+    lod_lights = [ll for ll in map_group.lod_lights if ll.map_data_uuid in scope_uuids]
 
-    return entities, cargens, tcms, grass
+    return entities, cargens, tcms, grass, occluders, lod_lights
 
 
 def _remove_auto_generated_children(map_group: MapGroup, auto_map_data: MapData):
@@ -139,7 +140,7 @@ def generate_partitions(map_group: MapGroup, map_data: MapData, settings: Partit
     map_data_name = map_data.name
 
     # 1. Collect all items in scope
-    entities, cargens, tcms, grass_batches = _collect_items_in_auto_scope(map_group, map_data)
+    entities, cargens, tcms, grass_batches, occluders, lod_lights = _collect_items_in_auto_scope(map_group, map_data)
 
     # 2. Classify items into buckets
     cache = AssetInfoCache()
@@ -152,6 +153,9 @@ def generate_partitions(map_group: MapGroup, map_data: MapData, settings: Partit
         buckets[classify_tcm(tcm)].append(tcm)
     for batch in grass_batches:
         buckets[classify_grass(batch)].append(batch)
+    # Occluders and LOD lights are not partitioned, but their containers may be removed below
+    buckets[SELF].extend(occluders)
+    buckets[SELF].extend(lod_lights)
 
     # 3. Spatial-partition large buckets into numbered chunks
     numbered_buckets: dict[str, list] = {}
@@ -206,10 +210,9 @@ def generate_partitions(map_group: MapGroup, map_data: MapData, settings: Partit
     # 6. Create new leaf MapDatas and reassign items
     leaf_uuid_by_key: dict[str, bytes] = {}
     for bucket_key, bucket_items in numbered_buckets.items():
-        leaf_uuid = uuid4().bytes
+        leaf = map_group.new_map()
+        leaf_uuid = leaf.uuid
         leaf_uuid_by_key[bucket_key] = leaf_uuid
-        leaf = map_group.maps.add()
-        leaf.uuid = leaf_uuid
         leaf.name = f"{map_data_name}_{bucket_key}"
         leaf.parent_uuid = map_data_uuid
         leaf.is_auto_generated = True
@@ -326,6 +329,12 @@ def collapse_to_auto(map_group: MapGroup, map_data: MapData):
     for batch in map_group.grass_batches:
         if batch.map_data_uuid in leaf_uuids:
             batch.map_data_uuid = map_data_uuid
+    for occluder in map_group.occluders:
+        if occluder.map_data_uuid in leaf_uuids:
+            occluder.map_data_uuid = map_data_uuid
+    for lod_lights in map_group.lod_lights:
+        if lod_lights.map_data_uuid in leaf_uuids:
+            lod_lights.map_data_uuid = map_data_uuid
 
     # Set mode before removing leaves; maps.remove() invalidates the map_data reference
     map_data.partition_mode = MapPartitionMode.AUTO.name
