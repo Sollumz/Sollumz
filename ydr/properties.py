@@ -288,6 +288,17 @@ class BoneProperties(bpy.types.PropertyGroup):
     flags: CollectionProperty(type=BoneFlag)
     ul_index: IntProperty(name="UIListIndex", default=0)
 
+    inverse_offset: FloatVectorProperty(
+        name="Inverse Offset",
+        description=(
+            "Translation of the inverse bind offset stored in the skeleton. Regular assets have this at zero. Vehicle "
+            "mods store the inverse of the position of the vehicle bone they attach to (e.g. '-boot' position), which "
+            "is used to place the skinned mesh in game and can't be derived from the bone transforms. Imported from "
+            "the asset and written back on export so it is not lost"
+        ),
+        subtype="TRANSLATION", unit="LENGTH", size=3, default=(0.0, 0.0, 0.0), precision=4,
+    )
+
 
 class ShaderMaterial(bpy.types.PropertyGroup):
     def _get_favorite(self):

@@ -843,6 +843,11 @@ def create_bone(pose_bone: PoseBone, armature: Armature, armature_matrix: Matrix
     flags = get_bone_flags(pose_bone)
     pos, rot, scale = get_bone_transforms(bone, armature_matrix)
 
+    extra_kwargs = {}
+    inverse_offset = Vector(bone.bone_properties.inverse_offset)
+    if inverse_offset.length_squared > 0.0 and "inverse_offset" in SkelBone.__dataclass_fields__:  # older szio versions don't have this field
+        extra_kwargs["inverse_offset"] = inverse_offset
+
     return SkelBone(
         name=bone.name,
         tag=bone.bone_properties.tag,
@@ -853,6 +858,7 @@ def create_bone(pose_bone: PoseBone, armature: Armature, armature_matrix: Matrix
         parent_index=parent_index,
         translation_limit=get_bone_translation_limit(pose_bone),
         rotation_limit=get_bone_rotation_limit(pose_bone),
+        **extra_kwargs,
     )
 
 

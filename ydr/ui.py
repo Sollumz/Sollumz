@@ -646,6 +646,8 @@ class SOLLUMZ_PT_BONE_PANEL(bpy.types.Panel):
         row.prop(bone.bone_properties, "tag")
         row.prop(bone.bone_properties, "use_manual_tag", toggle=True, icon="MODIFIER_ON", icon_only=True)
 
+        layout.prop(bone.bone_properties, "inverse_offset")
+
         layout.label(text="Flags")
         row = layout.row(align=True)
         row.use_property_split = False
