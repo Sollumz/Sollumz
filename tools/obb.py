@@ -88,8 +88,17 @@ def generate_vectors_structured(num_samples: int):
     return [Vector(vector[:]).freeze() for vector in vectors]
 
 
+def rotation_matrices(axis: Vector, angles: list[float]) -> np.ndarray:
+    """Batched equivalent of ``Matrix.Rotation(angle, 3, axis)``. Returns an array of shape (len(angles), 3, 3)."""
+    x, y, z = axis
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    sin = np.sin(angles)[:, np.newaxis, np.newaxis]
+    cos = np.cos(angles)[:, np.newaxis, np.newaxis]
+    # Rodrigues' rotation formula
+    return np.eye(3) + sin * cross + (1 - cos) * (cross @ cross)
+
+
 def get_obb(verts: Iterable[Vector], num_samples: int, angle_step: int) -> tuple[list[Vector], Matrix]:
-    already_found = set[Matrix]()
     world_mx = Matrix.Identity(4)
     scale = world_mx.to_scale()
     trans = world_mx.to_translation()
@@ -110,7 +119,7 @@ def get_obb(verts: Iterable[Vector], num_samples: int, angle_step: int) -> tuple
         bme, input=bme.verts, use_existing_faces=True, )
     total_hull = convex_hull["geom"]
 
-    hull_verts = [item.co for item in total_hull if hasattr(item, "co")]
+    hull_verts = [item.co.copy() for item in total_hull if hasattr(item, "co")]
 
     bme.free()
 
@@ -121,22 +130,26 @@ def get_obb(verts: Iterable[Vector], num_samples: int, angle_step: int) -> tuple
 
     axes = generate_vectors_structured(num_samples)
 
+    angles = [math.pi * n / 360 for n in range(0, 720, angle_step)]
+    min_axis_angle = None
+    hull_coords = np.array(hull_verts, dtype=np.float64).T
+
+    # Test all angles of an axis at once
     for axis in axes:
-        for n in range(0, 720, angle_step):
-            angle = math.pi * n / 360
-            rot_mx = Matrix.Rotation(angle, 4, axis)
-            rot_mx.freeze()
-            if rot_mx in already_found:
-                continue
-            already_found.add(rot_mx)
+        rotations = rotation_matrices(axis, angles)
+        rotated = (rotations.reshape(-1, 3) @ hull_coords).reshape(len(angles), 3, -1)
+        sizes = np.maximum(rotated.max(axis=2) - rotated.min(axis=2), 0.0001)
+        volumes = sizes.prod(axis=1)
 
-            box = bbox_orient(hull_verts, rot_mx)
-            test_V = bbox_vol(box)
+        best = int(volumes.argmin())
+        if volumes[best] < min_V:
+            min_V = volumes[best]
+            min_axis_angle = axis, angles[best]
 
-            if test_V < min_V:
-                min_V = test_V
-                min_box = box
-                min_mx = rot_mx
+    if min_axis_angle is not None:
+        axis, angle = min_axis_angle
+        min_mx = Matrix.Rotation(angle, 4, axis)
+        min_box = bbox_orient(hull_verts, min_mx)
 
     fmx = tr_mx @ r_mx @ min_mx.inverted_safe() @ sc_mx
 
