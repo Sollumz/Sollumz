@@ -129,7 +129,19 @@ def dedupe_and_get_indices(vertex_arr: NDArray) -> Tuple[NDArray, NDArray[np.uin
 
     np.round(vertex_arr_flatten, out=vertex_arr_flatten, decimals=6)
 
-    _, unique_indices, inverse_indices = np.unique(vertex_arr_flatten, axis=0, return_index=True, return_inverse=True)
+    # Compare whole rows as raw bytes, much faster than np.unique with axis=0, which compares field by field.
+    # -0.0 and 0.0 are equal but have different bytes, adding 0.0 converts -0.0 to 0.0.
+    vertex_arr_flatten += 0.0
+    row_dtype = np.dtype((np.void, vertex_arr_flatten.itemsize * total_cols))
+    rows = vertex_arr_flatten.view(row_dtype).ravel()
+    _, unique_indices, inverse_indices = np.unique(rows, return_index=True, return_inverse=True)
+
+    # Sorting by bytes gives a meaningless vertex order, so reorder the unique vertices by first use
+    order = np.argsort(unique_indices)
+    new_indices = np.empty_like(order)
+    new_indices[order] = np.arange(len(order))
+    unique_indices = unique_indices[order]
+    inverse_indices = new_indices[inverse_indices]
 
     # Lookup the vertices in the original structured and un-rounded array
     vertex_arr = vertex_arr[unique_indices]
