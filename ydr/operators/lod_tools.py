@@ -1,3 +1,4 @@
+import bmesh
 import bpy
 from bpy.props import (
     BoolProperty,
@@ -17,10 +18,28 @@ from bpy.types import (
 )
 
 from ...lods import LODLevels
+from ...shared.shader_nodes import SzShaderNodeParameter
 from ...sollumz_helper import find_sollumz_parent
-from ...sollumz_properties import SOLLUMZ_UI_NAMES, LODLevel, SollumType
+from ...sollumz_properties import SOLLUMZ_UI_NAMES, LODLevel, MaterialType, SollumType
 from ...tools.blenderhelper import lod_level_enum_flag_prop_factory
-from ...tools.meshhelper import get_mesh_tri_count
+from ...tools.meshhelper import (
+    get_mesh_tri_count,
+    get_uv_map_name,
+    mesh_add_missing_color_attrs,
+    mesh_rename_color_attrs_by_order,
+)
+from ..gta5.shader_materials import create_shader
+from ..render_bucket import RenderBucket
+
+ALPHA_RENDER_BUCKETS = {RenderBucket.ALPHA, RenderBucket.DECAL, RenderBucket.CUTOUT, RenderBucket.DISPLACEMENT_ALPHA}
+
+
+def is_alpha_material(mat) -> bool:
+    return (
+        mat is not None
+        and mat.sollum_type == MaterialType.SHADER
+        and RenderBucket[mat.shader_properties.renderbucket] in ALPHA_RENDER_BUCKETS
+    )
 
 
 class MaterialMergeSettingsMixin:
@@ -43,7 +62,7 @@ class MaterialMergeSettingsMixin:
         description="Type of texture to bake",
         items=[
             ("DIFFUSE", "Diffuse", "Diffuse color only"),
-            ("NORMAL", "Normal", "Normal map"),
+            ("NORMAL", "Normal", "Normal map, along with the diffuse color"),
         ],
         default="DIFFUSE",
     )
@@ -59,6 +78,21 @@ class MaterialMergeSettingsMixin:
 
     samples: IntProperty(
         name="Samples", description="Number of render samples for baking", default=128, min=1, max=2048
+    )
+
+    ignore_alpha: BoolProperty(
+        name="Ignore Alpha",
+        description="Remove geometry that uses a Sollumz shader with alpha from the baked mesh",
+        default=False,
+    )
+
+    create_new_mesh: BoolProperty(
+        name="Create New Mesh",
+        description=(
+            "Bake into a copy of the object, leaving the selected object untouched. The copy has no modifiers or "
+            "TintColor attributes"
+        ),
+        default=False,
     )
 
 
@@ -79,6 +113,10 @@ class SOLLUMZ_OT_material_merge_bake(MaterialMergeSettingsMixin, Operator):
     bl_label = "Bake Materials"
     bl_options = {"REGISTER", "UNDO"}
 
+    UV_LAYER_NAME = "MaterialMerge_UV"
+    """Temporary name of the baked UV map, until the bake succeeds."""
+    ORIGINAL_UV_LAYER_NAME = "UVMap 0 (Original)"
+
     @classmethod
     def poll(cls, context):
         obj = context.active_object
@@ -86,6 +124,7 @@ class SOLLUMZ_OT_material_merge_bake(MaterialMergeSettingsMixin, Operator):
 
     def execute(self, context):
         obj = context.active_object
+        original_obj = obj
         scene = context.scene
 
         for prop in MaterialMergeSettingsMixin.__annotations__.keys():
@@ -94,51 +133,109 @@ class SOLLUMZ_OT_material_merge_bake(MaterialMergeSettingsMixin, Operator):
 
         original_engine = scene.render.engine
         original_samples = scene.cycles.samples if hasattr(scene, "cycles") else 128
+        bake = scene.render.bake
+        original_bake_settings = {
+            prop: getattr(bake, prop)
+            for prop in ("margin", "use_clear", "use_pass_direct", "use_pass_indirect", "use_pass_color", "normal_g")
+        }
 
         try:
             scene.render.engine = "CYCLES"
             scene.cycles.samples = self.samples
             tex_size = int(self.texture_size)
 
-            uv_layer_name = "MaterialMerge_UV"
-            if uv_layer_name not in obj.data.uv_layers:
-                obj.data.uv_layers.new(name=uv_layer_name)
+            # Edits made in edit mode are not in obj.data until leaving it
+            if (self.create_new_mesh and obj.mode != "OBJECT") or (self.ignore_alpha and obj.mode == "EDIT"):
+                bpy.ops.object.mode_set(mode="OBJECT")
 
-            obj.data.uv_layers[uv_layer_name].active = True
-            obj.data.uv_layers[uv_layer_name].active_render = True
+            if self.create_new_mesh:
+                obj = self.duplicate_object(context, obj)
 
-            self.smart_unwrap_object(context, obj, self.uv_margin)
+            alpha_faces = self.find_alpha_faces(obj) if self.ignore_alpha else []
+            if alpha_faces and len(alpha_faces) == len(obj.data.polygons):
+                raise RuntimeError("All faces use alpha materials, nothing left to bake with Ignore Alpha enabled")
 
-            image_name = f"{obj.name}_BakedMaterial_{self.bake_type}"
-            if image_name in bpy.data.images:
-                bpy.data.images.remove(bpy.data.images[image_name])
+            uv_layers = obj.data.uv_layers
+            if len(uv_layers) >= 8:
+                raise RuntimeError("Mesh already has 8 UV maps, remove one to make room for the baked UV map")
 
-            bake_image = bpy.data.images.new(name=image_name, width=tex_size, height=tex_size, alpha=True)
-            bake_image.colorspace_settings.name = "sRGB" if self.bake_type != "NORMAL" else "Non-Color"
+            original_active_uv = next((uv.name for uv in uv_layers if uv.active), None)
+            original_render_uv = next((uv.name for uv in uv_layers if uv.active_render), None)
 
-            original_nodes = self.setup_bake_nodes(obj, bake_image)
+            # The current materials may still use the image and UV map of a previous bake, so bake to new ones and only
+            # replace the old ones once the bake succeeds
+            bake_types = ("DIFFUSE", "NORMAL") if self.bake_type == "NORMAL" else (self.bake_type,)
+            bake_images = {}
+            bake_uv_name = None
+            bake_nodes = []
+            parameter_links = []
+            value_nodes = []
+            try:
+                for bake_type in bake_types:
+                    image = bpy.data.images.new(
+                        name=self.get_bake_name(obj.name, bake_type), width=tex_size, height=tex_size, alpha=True
+                    )
+                    bake_images[bake_type] = image
+                    image.colorspace_settings.name = "sRGB" if bake_type != "NORMAL" else "Non-Color"
 
-            bake = scene.render.bake
-            bake.margin = int(self.uv_margin * tex_size)
-            bake.use_clear = True
+                # Blender bakes to the active UV map, while materials sample the render UV map by default
+                bake_uv_name = uv_layers.new(name=self.UV_LAYER_NAME).name
+                self.set_active_uv_layers(obj, bake_uv_name, original_render_uv)
+                self.smart_unwrap_object(context, obj, self.uv_margin, alpha_faces)
+                self.move_uvs_off_texture(obj.data, bake_uv_name, alpha_faces)
 
-            if self.bake_type == "DIFFUSE":
+                self.setup_bake_nodes(obj, bake_nodes)
+                self.replace_parameter_nodes(bake_nodes, parameter_links, value_nodes)
+                baked_count = sum(not (self.ignore_alpha and is_alpha_material(mat)) for mat, _, _ in bake_nodes)
+
+                bake.margin = int(self.uv_margin * tex_size)
+                bake.use_clear = True
+
+                # Only used by diffuse bakes
                 bake.use_pass_direct = False
                 bake.use_pass_indirect = False
                 bake.use_pass_color = True
+                # Only used by normal bakes. The game normal maps have the green channel inverted compared to Blender
+                bake.normal_g = "NEG_Y"
 
-            bpy.ops.object.bake(type=self.bake_type)
+                for bake_type, image in bake_images.items():
+                    for _, _, img_node in bake_nodes:
+                        img_node.image = image
 
-            merged_mat = self.create_merged_material(obj.name, bake_image)
+                    bpy.ops.object.bake(type=bake_type)
+            except Exception:
+                for image in bake_images.values():
+                    bpy.data.images.remove(image)
+                if bake_uv_name is not None:
+                    obj.data.uv_layers.remove(obj.data.uv_layers[bake_uv_name])
+                    self.set_active_uv_layers(obj, original_active_uv, original_render_uv)
+                raise
+            finally:
+                # Must run before create_merged_material, which may delete a previously baked material
+                self.restore_parameter_nodes(parameter_links, value_nodes)
+                self.restore_original_nodes(bake_nodes)
 
-            self.restore_original_nodes(obj, original_nodes)
+            self.replace_previous_bake(obj, bake_images, bake_uv_name)
+            merged_mat = self.create_merged_material(obj.name, bake_images)
+
+            if alpha_faces:
+                self.delete_faces(obj.data, alpha_faces)
+
+            if self.create_new_mesh:
+                # Only after baking, the original materials need them to show the tint colors
+                obj.modifiers.clear()
+                self.remove_tint_colors(obj.data)
 
             obj.data.materials.clear()
             obj.data.materials.append(merged_mat)
+            mesh_rename_color_attrs_by_order(obj.data)
+            mesh_add_missing_color_attrs(obj.data)
 
-            self.report({"INFO"}, f"Successfully baked {len(original_nodes)} materials into '{merged_mat.name}'")
+            self.report({"INFO"}, f"Successfully baked {baked_count} materials into '{merged_mat.name}'")
 
         except Exception as e:
+            if obj != original_obj:
+                self.remove_duplicate_object(context, obj, original_obj)
             self.report({"ERROR"}, f"Baking failed: {str(e)}")
             return {"CANCELLED"}
 
@@ -146,10 +243,119 @@ class SOLLUMZ_OT_material_merge_bake(MaterialMergeSettingsMixin, Operator):
             scene.render.engine = original_engine
             if hasattr(scene, "cycles"):
                 scene.cycles.samples = original_samples
+            for prop, value in original_bake_settings.items():
+                setattr(bake, prop, value)
 
         return {"FINISHED"}
 
-    def smart_unwrap_object(self, context, obj, margin):
+    def duplicate_object(self, context, obj):
+        new_obj = obj.copy()
+        new_obj.data = obj.data.copy()
+        new_obj.name = f"{obj.name}_Baked"
+        new_obj.data.name = new_obj.name
+        for collection in obj.users_collection:
+            collection.objects.link(new_obj)
+
+        # The other LOD levels would still point to the meshes of the original object
+        lods: LODLevels = new_obj.sz_lods
+        for lod_level in LODLevel:
+            if lod_level != lods.active_lod_level:
+                lods.get_lod(lod_level).mesh = None
+
+        obj.select_set(False)
+        new_obj.select_set(True)
+        context.view_layer.objects.active = new_obj
+        return new_obj
+
+    def remove_duplicate_object(self, context, new_obj, original_obj):
+        if new_obj.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        mesh = new_obj.data
+        bpy.data.objects.remove(new_obj)
+        bpy.data.meshes.remove(mesh)
+
+        original_obj.select_set(True)
+        context.view_layer.objects.active = original_obj
+
+    def find_alpha_faces(self, obj) -> list[int]:
+        alpha_slots = [is_alpha_material(slot.material) for slot in obj.material_slots]
+        last_slot = len(alpha_slots) - 1
+        # Like Blender, out of range material indices use the last slot
+        return [p.index for p in obj.data.polygons if alpha_slots[max(0, min(p.material_index, last_slot))]]
+
+    def move_uvs_off_texture(self, mesh, uv_name, face_indices):
+        uvs = mesh.uv_layers[uv_name].uv
+        for face_index in face_indices:
+            for loop_index in mesh.polygons[face_index].loop_indices:
+                uvs[loop_index].vector = (-1.0, -1.0)
+
+    def delete_faces(self, mesh, face_indices):
+        custom_normals = None
+        if mesh.has_custom_normals:
+            deleted = set(face_indices)
+            custom_normals = [
+                mesh.corner_normals[loop_index].vector.copy()
+                for p in mesh.polygons
+                if p.index not in deleted
+                for loop_index in p.loop_indices
+            ]
+
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(mesh)
+            bm.faces.ensure_lookup_table()
+            bmesh.ops.delete(bm, geom=[bm.faces[i] for i in face_indices], context="FACES")
+            bm.to_mesh(mesh)
+        finally:
+            bm.free()
+
+        if custom_normals is not None:
+            mesh.normals_split_custom_set(custom_normals)
+
+        mesh.update()
+
+    def remove_tint_colors(self, mesh):
+        for name in [attr.name for attr in mesh.color_attributes if attr.name.startswith("TintColor")]:
+            mesh.color_attributes.remove(mesh.color_attributes[name])
+
+    def set_active_uv_layers(self, obj, active_name, render_name):
+        uv_layers = obj.data.uv_layers
+        if active_name is not None:
+            uv_layers[active_name].active = True
+        if render_name is not None:
+            uv_layers[render_name].active_render = True
+
+    def get_bake_name(self, obj_name, bake_type) -> str:
+        return f"{obj_name}_BakedMaterial_{bake_type}"
+
+    def replace_previous_bake(self, obj, bake_images, bake_uv_name):
+        """Remove the images and UV map of a previous bake, if any, and give their names to the new ones."""
+        for bake_type, image in bake_images.items():
+            image_name = self.get_bake_name(obj.name, bake_type)
+            # With a new mesh, an image with this name belongs to an earlier result, keep it
+            old_image = None if self.create_new_mesh else bpy.data.images.get(image_name)
+            if old_image is not None and old_image != image:
+                bpy.data.images.remove(old_image)
+                image.name = image_name
+
+        uv_layers = obj.data.uv_layers
+        if bake_uv_name != self.UV_LAYER_NAME:
+            uv_layers.remove(uv_layers[self.UV_LAYER_NAME])
+
+        # The merged shader samples the first UV map
+        shader_uv_name = get_uv_map_name(0)
+        if shader_uv_name in uv_layers:
+            if self.create_new_mesh or self.ORIGINAL_UV_LAYER_NAME in uv_layers:
+                # Still available in the original object, or it is from a previous bake
+                uv_layers.remove(uv_layers[shader_uv_name])
+            else:
+                uv_layers[shader_uv_name].name = self.ORIGINAL_UV_LAYER_NAME
+
+        uv_layers[bake_uv_name].name = shader_uv_name
+        self.set_active_uv_layers(obj, shader_uv_name, shader_uv_name)
+
+    def smart_unwrap_object(self, context, obj, margin, skip_faces):
         original_mode = obj.mode
 
         if obj.mode != "OBJECT":
@@ -160,98 +366,103 @@ class SOLLUMZ_OT_material_merge_bake(MaterialMergeSettingsMixin, Operator):
         context.view_layer.objects.active = obj
 
         bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.mesh.select_all(action="SELECT")
 
-        bpy.ops.uv.smart_project(
-            angle_limit=1.15192,  # ~66 degrees
-            island_margin=margin,
-            area_weight=0.0,
-            correct_aspect=True,
-            scale_to_bounds=True,
-        )
+        tool_settings = context.tool_settings
+        original_select_mode = tuple(tool_settings.mesh_select_mode)
+        try:
+            if skip_faces:
+                # Face mode, so deselecting a face leaves neighbours sharing its vertices selected
+                tool_settings.mesh_select_mode = (False, False, True)
+
+            bpy.ops.mesh.select_all(action="SELECT")
+
+            if skip_faces:
+                bm = bmesh.from_edit_mesh(obj.data)
+                bm.faces.ensure_lookup_table()
+                for face_index in skip_faces:
+                    bm.faces[face_index].select_set(False)
+                bmesh.update_edit_mesh(obj.data)
+
+            bpy.ops.uv.smart_project(
+                angle_limit=1.15192,  # ~66 degrees
+                island_margin=margin,
+                area_weight=0.0,
+                correct_aspect=True,
+                scale_to_bounds=True,
+            )
+        finally:
+            tool_settings.mesh_select_mode = original_select_mode
 
         bpy.ops.object.mode_set(mode=original_mode if original_mode != "EDIT" else "OBJECT")
 
-    def setup_bake_nodes(self, obj, bake_image):
-        original_nodes = {}
+    def setup_bake_nodes(self, obj, bake_nodes):
+        """Add the bake target node to each material, recording (material, active node, added node) in bake_nodes."""
+        # A material can fill several slots but must only get one temporary node
+        materials = dict.fromkeys(slot.material for slot in obj.material_slots if slot.material is not None)
 
-        for mat_slot in obj.material_slots:
-            mat = mat_slot.material
-            if mat is None:
-                continue
-
+        for mat in materials:
             if bpy.app.version < (5, 0, 0) and not mat.use_nodes:
                 continue
 
             tree = mat.node_tree
-
-            original_nodes[mat.name] = {"active": tree.nodes.active, "added_node": None}
+            original_active = tree.nodes.active
 
             img_node = tree.nodes.new(type="ShaderNodeTexImage")
-            img_node.image = bake_image
+            bake_nodes.append((mat, original_active, img_node))
             img_node.location = (0, 0)
             img_node.select = True
             tree.nodes.active = img_node
 
-            original_nodes[mat.name]["added_node"] = img_node
-
-        return original_nodes
-
-    def restore_original_nodes(self, obj, original_nodes):
-        for mat_slot in obj.material_slots:
-            mat = mat_slot.material
-            if mat is None or mat.name not in original_nodes:
-                continue
-
+    def restore_original_nodes(self, bake_nodes):
+        for mat, original_active, added_node in bake_nodes:
             tree = mat.node_tree
-            node_info = original_nodes[mat.name]
+            tree.nodes.remove(added_node)
 
-            if node_info["added_node"] is not None:
-                tree.nodes.remove(node_info["added_node"])
+            if original_active is not None:
+                tree.nodes.active = original_active
 
-            if node_info["active"] is not None:
-                tree.nodes.active = node_info["active"]
+    def replace_parameter_nodes(self, bake_nodes, parameter_links, value_nodes):
+        """Feed the shader parameters from built-in value nodes, because Cycles ignores links from custom nodes.
 
-    def create_merged_material(self, obj_name, bake_image):
-        mat_name = f"{obj_name}_BakedMaterial_{self.bake_type}"
+        Records the replaced links as (tree, from socket, to socket) in parameter_links, and the added nodes as
+        (tree, node) in value_nodes.
+        """
+        for mat, _, _ in bake_nodes:
+            tree = mat.node_tree
+            links = [
+                (tree, link.from_socket, link.to_socket)
+                for link in tree.links
+                if isinstance(link.from_node, SzShaderNodeParameter) and not link.is_muted
+            ]
+            for tree, from_socket, to_socket in links:
+                value_node = tree.nodes.new("ShaderNodeValue")
+                value_nodes.append((tree, value_node))
+                value_node.outputs[0].default_value = from_socket.default_value
+                parameter_links.append((tree, from_socket, to_socket))
+                tree.links.new(value_node.outputs[0], to_socket)
 
-        if mat_name in bpy.data.materials:
+    def restore_parameter_nodes(self, parameter_links, value_nodes):
+        for tree, value_node in value_nodes:
+            tree.nodes.remove(value_node)
+
+        for tree, from_socket, to_socket in parameter_links:
+            tree.links.new(from_socket, to_socket)
+
+    def create_merged_material(self, obj_name, bake_images):
+        mat_name = self.get_bake_name(obj_name, self.bake_type)
+
+        if not self.create_new_mesh and mat_name in bpy.data.materials:
             bpy.data.materials.remove(bpy.data.materials[mat_name])
 
-        mat = bpy.data.materials.new(name=mat_name)
-        if bpy.app.version < (5, 0, 0):
-            mat.use_nodes = True
+        # default.sps has no normal map
+        mat = create_shader("normal.sps" if "NORMAL" in bake_images else "default.sps")
+        mat.name = mat_name
 
-        tree = mat.node_tree
-        nodes = tree.nodes
-        links = tree.links
-
-        nodes.clear()
-
-        tex_coord = nodes.new(type="ShaderNodeTexCoord")
-        tex_coord.location = (-600, 0)
-
-        img_node = nodes.new(type="ShaderNodeTexImage")
-        img_node.image = bake_image
-        img_node.location = (-300, 0)
-
-        principled = nodes.new(type="ShaderNodeBsdfPrincipled")
-        principled.location = (100, 0)
-
-        output = nodes.new(type="ShaderNodeOutputMaterial")
-        output.location = (400, 0)
-
-        links.new(tex_coord.outputs["UV"], img_node.inputs["Vector"])
-
-        if self.bake_type == "NORMAL":
-            normal_map = nodes.new(type="ShaderNodeNormalMap")
-            normal_map.location = (-100, -200)
-            links.new(img_node.outputs["Color"], normal_map.inputs["Color"])
-            links.new(normal_map.outputs["Normal"], principled.inputs["Normal"])
-        else:
-            links.new(img_node.outputs["Color"], principled.inputs["Base Color"])
-
-        links.new(principled.outputs["BSDF"], output.inputs["Surface"])
+        sampler_names = {"DIFFUSE": "DiffuseSampler", "NORMAL": "BumpSampler"}
+        for bake_type, image in bake_images.items():
+            img_node = mat.node_tree.nodes[sampler_names[bake_type]]
+            img_node.image = image
+            img_node.texture_properties.embedded = True
 
         return mat
 
@@ -533,7 +744,8 @@ class SOLLUMZ_OT_auto_lod(AutoLODSettingsMixin, Operator):
         if obj.data is None or len(obj.data.materials) <= 1:
             return
 
-        result = bpy.ops.sollumz.material_merge_bake(bake_type="DIFFUSE")
+        # The LOD mesh must be baked in place, whatever the Material Merge panel settings are
+        result = bpy.ops.sollumz.material_merge_bake(bake_type="DIFFUSE", create_new_mesh=False, ignore_alpha=False)
         if result == {"CANCELLED"}:
             self.report({"WARNING"}, f"Material merge failed for {SOLLUMZ_UI_NAMES[lod_level]}")
             return
