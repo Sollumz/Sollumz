@@ -195,3 +195,28 @@ def test_create_collision_material_uses_alpha_preference(alpha):
     else:
         assert not has_transparent
         assert mix is None
+
+
+def test_ped_emissive_uses_alpha_as_emission_mask():
+    mat = create_shader("ped_emissive.sps")
+    bsdf, _ = find_bsdf_and_material_output(mat)
+
+    assert not bsdf.inputs["Alpha"].is_linked
+    assert bsdf.inputs["Alpha"].default_value == 1.0
+
+    color_link = bsdf.inputs["Emission Color"].links[0]
+    strength_link = bsdf.inputs["Emission Strength"].links[0]
+
+    assert color_link.from_node.name == "DiffuseSampler"
+    assert color_link.from_socket.name == "Color"
+    assert strength_link.from_node.name == "DiffuseSampler"
+    assert strength_link.from_socket.name == "Alpha"
+
+
+def test_normal_spec_keeps_diffuse_alpha_connection():
+    mat = create_shader("normal_spec.sps")
+    bsdf, _ = find_bsdf_and_material_output(mat)
+    link = bsdf.inputs["Alpha"].links[0]
+
+    assert link.from_node.name == "DiffuseSampler"
+    assert link.from_socket.name == "Alpha"
