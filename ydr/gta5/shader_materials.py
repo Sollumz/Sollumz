@@ -921,7 +921,12 @@ def link_diffuse(b: ShaderBuilder, imgnode):
     bsdf = b.bsdf
     links = node_tree.links
     links.new(imgnode.outputs["Color"], bsdf.inputs["Base Color"])
-    links.new(imgnode.outputs["Alpha"], bsdf.inputs["Alpha"])
+    if b.filename != "ped_emissive.sps":
+        links.new(imgnode.outputs["Alpha"], bsdf.inputs["Alpha"])
+    else:
+        # ped_emissive.sps uses diffuse alpha as an emission mask, not opacity.
+        links.new(imgnode.outputs["Color"], bsdf.inputs["Emission Color"])
+        links.new(imgnode.outputs["Alpha"], bsdf.inputs["Emission Strength"])
 
 
 def link_diffuses(b: ShaderBuilder, tex1, tex2):
